@@ -9,30 +9,49 @@
 //! flush unwrapped it: the native Speaker Identity page closed the app on its
 //! second open ("called `Option::unwrap()` on a `None` value",
 //! `mutation_writer.rs:43`).
+//!
+//! A write made while a scope renders reaches the scheduler as a message, and
+//! `render_immediate` drains messages only after it polls a task. A busy app
+//! always has a task awake, so one batch can render a scope several times; a
+//! task deeper than the stages, waking itself, stands in for that here.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+    task::{Context, Poll},
+};
 
 use blitz_dom::{Document as _, DocumentConfig};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use dioxus::prelude::*;
 use dioxus_native_dom::DioxusDocument;
 
-/// Which template the app draws. The test moves it to 1; each `Bump` moves it
-/// on while it renders, so one poll renders the app three times.
+/// Which template [`Stages`] draws. The test moves it to 1; each [`Bump`]
+/// moves it on while it renders.
 static STAGE: GlobalSignal<u32> = Signal::global(|| 0);
 
-/// Times the `mounted` handler ran, on this test's thread.
+// Times the `mounted` handler ran, on this test's thread.
 thread_local! {
     static MOUNTED: Cell<u32> = const { Cell::new(0) };
 }
 
 fn app() -> Element {
+    rsx! {
+        Stages {}
+        Holder {}
+    }
+}
+
+#[component]
+fn Stages() -> Element {
     match STAGE() {
-        0 => rsx! { main { "idle" } },
+        0 => rsx! { main { class: "stage0", "idle" } },
         // The element whose `mounted` event is queued, inside a subtree the
         // next stage replaces.
         1 => rsx! {
-            div {
+            div { class: "stage1",
                 Bump {}
                 div { onmounted: move |_| MOUNTED.with(|m| m.set(m.get() + 1)), "mounted" }
             }
@@ -40,7 +59,7 @@ fn app() -> Element {
         // Replaces stage 1's subtree. Dioxus creates the new nodes before it
         // frees the old ids, so nothing is reused yet.
         2 => rsx! {
-            p {
+            p { class: "stage2",
                 Bump {}
                 "replaced"
             }
@@ -48,13 +67,12 @@ fn app() -> Element {
         // The first id this claims is stage 1's root, freed last: the writer
         // drops the detached stage 1 subtree, the queued element with it.
         _ => rsx! {
-            section { "reused" }
+            section { class: "stage3", "reused" }
         },
     }
 }
 
-/// Moves the stage on from inside a render, so the app is dirty again within
-/// the same batch.
+/// Moves the stage on from inside a render.
 #[component]
 fn Bump() -> Element {
     let once = use_hook(|| Rc::new(Cell::new(false)));
@@ -62,6 +80,41 @@ fn Bump() -> Element {
         *STAGE.write() += 1;
     }
     rsx! { i {} }
+}
+
+#[component]
+fn Holder() -> Element {
+    rsx! { Ticker {} }
+}
+
+/// A task two scopes below [`Stages`] that wakes itself a few times, so the
+/// render loop drains the scheduler between the stages' renders.
+#[component]
+fn Ticker() -> Element {
+    use_hook(|| {
+        spawn(async {
+            for _ in 0..16 {
+                YieldNow(false).await;
+            }
+        })
+    });
+    rsx! { span {} }
+}
+
+/// Pending once, waking itself: the task is polled again in the same batch.
+struct YieldNow(bool);
+
+impl Future for YieldNow {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            return Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
 }
 
 #[test]
@@ -76,6 +129,7 @@ fn a_mounted_element_dropped_in_its_own_batch_does_not_panic() {
     doc.initial_build();
     doc.inner_mut().resolve(0.0);
 
+    // The ticker spawned at the build is first polled in this batch.
     doc.vdom.in_runtime(|| *STAGE.write() = 1);
     doc.poll(None);
     doc.inner_mut().resolve(0.0);
@@ -84,17 +138,17 @@ fn a_mounted_element_dropped_in_its_own_batch_does_not_panic() {
     assert_eq!(stage, 3, "the poll did not render all three stages in one batch");
     let inner = doc.inner();
     assert!(
-        inner.query_selector("section").ok().flatten().is_some(),
+        inner.query_selector(".stage3").ok().flatten().is_some(),
         "the last stage is not drawn"
     );
     assert!(
-        inner.query_selector("div").ok().flatten().is_none(),
-        "stage 1's subtree is still in the document"
+        inner.query_selector(".stage0, .stage1, .stage2").ok().flatten().is_none(),
+        "an earlier stage is still in the document"
     );
     drop(inner);
     assert_eq!(
         MOUNTED.with(Cell::get),
         0,
-        "a mounted event fired for an element that was never on screen"
+        "a mounted event fired for an element no layout ever saw"
     );
 }
