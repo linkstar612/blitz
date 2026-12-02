@@ -183,15 +183,31 @@ impl Node {
     /// This node's layout output state, or a shared default if layout has
     /// never written to this node.
     ///
-    /// Panics for node kinds which do not participate in layout (text and
-    /// comment nodes).
+    /// polyvox R-OSU.2: node kinds which do not participate in layout (text
+    /// and comment nodes) read the same shared default, a zero layout, as
+    /// every node did before layout state moved onto elements (upstream
+    /// 0b637cfb, c11ad784). A walk of an element's DOM `children` meets them
+    /// (Dioxus renders an `if` that renders nothing as a comment node), and
+    /// this read used to panic there, which closed the Polyvox shell twice
+    /// (R-ONJ.1, R-OSU.1). Writes through [`Self::layout_data_mut`] still
+    /// panic: nothing lays these nodes out.
     #[inline]
     pub fn layout_data(&self) -> &LayoutData {
         match &self.data {
             NodeData::Element(data) | NodeData::AnonymousBlock(data) => data.layout_data(),
             NodeData::Document(data) => data.layout_data(),
-            _ => panic!("`layout_data` is not available on this node kind"),
+            _ => &super::element::DEFAULT_LAYOUT_DATA,
         }
+    }
+
+    /// Whether this node kind has layout state of its own: an element, an
+    /// anonymous block or the document (polyvox R-OSU.2).
+    #[inline]
+    pub fn has_layout_data(&self) -> bool {
+        matches!(
+            self.data,
+            NodeData::Element(_) | NodeData::AnonymousBlock(_) | NodeData::Document(_)
+        )
     }
 
     /// Mutable access to this node's layout output state, allocating it if it
@@ -1380,6 +1396,15 @@ impl Node {
     ) -> Option<HitResult> {
         use style::computed_values::pointer_events::T as PointerEvents;
         use style::computed_values::visibility::T as Visibility;
+
+        // polyvox R-OSU.2: a text or comment node has no box of its own (an
+        // inline root hit-tests its text through its inline layout), so it
+        // takes no hit. One reaches here only through a stale
+        // `paint_children` id whose slot a new node reused, and the
+        // element-only accessors below (`transform`) would panic on it.
+        if !self.has_layout_data() {
+            return None;
+        }
 
         // Don't hit on visbility:hidden elements
         if let Some(style) = self.primary_styles() {

@@ -4,6 +4,8 @@ mod attributes;
 #[cfg(feature = "custom-widget")]
 mod custom_widget;
 mod element;
+#[cfg(test)]
+mod layout_read_total_tests;
 mod node;
 pub(crate) mod scrollbar;
 mod serialize;
