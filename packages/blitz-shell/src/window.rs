@@ -780,6 +780,13 @@ impl<Rend: WindowRenderer> View<Rend> {
         // that frame saw false and asked for no next one, so the preview
         // stayed blank until unrelated input (a wheel notch) painted again.
         let is_animating = inner.is_animating();
+        // polyvox R-OWI.4: overlay scrollbars that only wait out their fade
+        // delay hold full opacity, so they need one frame, when the fade
+        // starts, not one every display period. A tab switch's scroll restore
+        // used to draw half a second of identical frames that way.
+        let fade_due = (is_animating && !inner.is_animating_besides_scrollbars())
+            .then(|| inner.scrollbar_fade_due())
+            .flatten();
 
         drop(inner);
 
@@ -789,7 +796,10 @@ impl<Rend: WindowRenderer> View<Rend> {
 
         self.last_frame_settled = painted && !is_animating && !self.surface_size_dirty;
         if !is_blocked && is_visible && is_animating {
-            self.request_animation_frame(frame_start, fired_due);
+            match fade_due {
+                Some(due) => self.anim_frame_due = Some(due),
+                None => self.request_animation_frame(frame_start, fired_due),
+            }
         }
     }
 
