@@ -1984,6 +1984,49 @@ impl BaseDocument {
             .any(|last| last.elapsed() < FADE_DELAY + FADE_DURATION)
     }
 
+    /// When the overlay scrollbars next need a frame, while every one still
+    /// showing only waits out its fade delay: the soonest delay end. `None`
+    /// when none is showing or one is fading now, which needs every frame.
+    /// Through the delay a thumb holds full opacity, so each frame drawn for
+    /// it was the frame already on screen (polyvox R-OWI.4).
+    pub fn scrollbar_fade_due(&self) -> Option<Instant> {
+        use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
+        let mut due: Option<Instant> = None;
+        for last in self.scrollbar_activity.values() {
+            let elapsed = last.elapsed();
+            if elapsed >= FADE_DELAY + FADE_DURATION {
+                continue;
+            }
+            if elapsed >= FADE_DELAY {
+                return None;
+            }
+            let at = *last + FADE_DELAY;
+            due = Some(due.map_or(at, |d| d.min(at)));
+        }
+        due
+    }
+
+    /// [`Self::is_animating`] leaving out the overlay scrollbars, so a shell
+    /// can tell a scrollbar waiting out its fade delay from an animation that
+    /// needs every frame (polyvox R-OWI.4).
+    pub fn is_animating_besides_scrollbars(&self) -> bool {
+        #[cfg(feature = "custom-widget")]
+        let custom_widget_is_animating = self.custom_widget_nodes.iter().any(|&node_id| {
+            self.nodes[node_id]
+                .element_data()
+                .and_then(|el| el.custom_widget_data())
+                .is_some_and(|data| data.widget.requires_redraw())
+        });
+        #[cfg(not(feature = "custom-widget"))]
+        let custom_widget_is_animating = false;
+
+        self.has_canvas
+            | self.has_active_animations
+            | self.subdoc_is_animating
+            | custom_widget_is_animating
+            | (self.scroll_animation != ScrollAnimationState::None)
+    }
+
     /// [`hit`](Self::hit), also resolving the innermost overlay scrollbar
     /// thumb under the point (shares the traversal, so it costs nothing
     /// extra).
@@ -2242,22 +2285,7 @@ impl BaseDocument {
     }
 
     pub fn is_animating(&self) -> bool {
-        #[cfg(feature = "custom-widget")]
-        let custom_widget_is_animating = self.custom_widget_nodes.iter().any(|&node_id| {
-            self.nodes[node_id]
-                .element_data()
-                .and_then(|el| el.custom_widget_data())
-                .is_some_and(|data| data.widget.requires_redraw())
-        });
-        #[cfg(not(feature = "custom-widget"))]
-        let custom_widget_is_animating = false;
-
-        self.has_canvas
-            | self.has_active_animations
-            | self.subdoc_is_animating
-            | custom_widget_is_animating
-            | (self.scroll_animation != ScrollAnimationState::None)
-            | self.scrollbars_animating()
+        self.is_animating_besides_scrollbars() | self.scrollbars_animating()
     }
 
     /// Record pending [`DeviceChanges`] and request a redraw so that they are
@@ -3738,5 +3766,41 @@ mod font_face_override_tests {
             "registered family should report the CSS-declared name, \
              not the font file's internal `name` table entry",
         );
+    }
+}
+
+/// polyvox R-OWI.4: overlay scrollbars waiting out their fade delay ask for
+/// one frame at the fade start; a fading one asks for every frame.
+#[cfg(test)]
+mod scrollbar_fade_due_tests {
+    use super::*;
+    use crate::node::scrollbar::{FADE_DELAY, FADE_DURATION};
+    use web_time::Duration;
+
+    #[test]
+    fn a_waiting_scrollbar_wants_one_frame_when_its_fade_starts() {
+        let mut doc = BaseDocument::new(DocumentConfig::default());
+        let id = |n: u64| NodeId::from_u64(n);
+        assert_eq!(doc.scrollbar_fade_due(), None, "nothing showing");
+        assert!(!doc.is_animating());
+
+        let now = Instant::now();
+        doc.scrollbar_activity.insert(id(1), now);
+        assert_eq!(doc.scrollbar_fade_due(), Some(now + FADE_DELAY));
+        assert!(doc.is_animating(), "still animating, so a frame stays owed and nothing settles early");
+        assert!(!doc.is_animating_besides_scrollbars());
+
+        let older = now - Duration::from_millis(100);
+        doc.scrollbar_activity.insert(id(2), older);
+        assert_eq!(doc.scrollbar_fade_due(), Some(older + FADE_DELAY), "the soonest delay end");
+
+        doc.scrollbar_activity.insert(id(3), now - FADE_DELAY - FADE_DURATION / 2);
+        assert_eq!(doc.scrollbar_fade_due(), None, "one fading now needs every frame");
+        assert!(doc.is_animating());
+
+        doc.scrollbar_activity.clear();
+        doc.scrollbar_activity.insert(id(4), now - FADE_DELAY - FADE_DURATION - Duration::from_millis(1));
+        assert_eq!(doc.scrollbar_fade_due(), None, "a finished fade wants nothing");
+        assert!(!doc.is_animating());
     }
 }
