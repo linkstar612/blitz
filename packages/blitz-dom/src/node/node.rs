@@ -1422,14 +1422,22 @@ impl Node {
             .primary_styles()
             .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
 
-        let mut x = x - self.final_layout().location.x + self.scroll_offset().x as f32;
-        let mut y = y - self.final_layout().location.y + self.scroll_offset().y as f32;
+        let mut x = x - self.final_layout().location.x;
+        let mut y = y - self.final_layout().location.y;
 
         if let Some(t) = self.transform().as_deref() {
             let p = t.inverse() * kurbo::Point::new(x as f64 * scale, y as f64 * scale);
             x = (p.x / scale) as f32;
             y = (p.y / scale) as f32;
         }
+
+        // polyvox R-OWE.1: the scroll offset moves the content inside the
+        // box's own transform (a transform maps the element's local space,
+        // its scrolled content included), which is where paint applies it.
+        // Added before the inverse, a scaled scroller's rows hit `scale`
+        // times their scroll away from where they were drawn.
+        x += self.scroll_offset().x as f32;
+        y += self.scroll_offset().y as f32;
 
         let size = self.final_layout().size;
 

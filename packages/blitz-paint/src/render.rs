@@ -556,7 +556,15 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                     y: content_position.y - node.scroll_offset().y,
                                 };
 
-                                cx.transform = cx.transform.then_translate(Vec2 {
+                                // polyvox R-OWE.1: scroll in the box's local
+                                // space, inside its own transform and every
+                                // one above it, where the hit test applies it.
+                                // `then_translate` shifted the content in
+                                // screen pixels, so under a scaled ancestor the
+                                // rows moved `scroll` px while their hit boxes
+                                // moved `scale * scroll`, and the last rows of
+                                // a list never showed.
+                                cx.transform = cx.transform.pre_translate(Vec2 {
                                     x: -node.scroll_offset().x * self.scale,
                                     y: -node.scroll_offset().y * self.scale,
                                 });
