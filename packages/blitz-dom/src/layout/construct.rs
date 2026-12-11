@@ -1058,6 +1058,7 @@ pub(crate) fn build_inline_layout_into(
     scale: f32,
     inline_context_root_node_id: NodeId,
 ) {
+    blitz_traits::frame_trace::count(blitz_traits::frame_trace::Count::InlineLayouts, 1);
     // Get the inline context's root node's text styles
     let root_node = &nodes[inline_context_root_node_id];
     let root_node_style = root_node.primary_styles().or_else(|| {

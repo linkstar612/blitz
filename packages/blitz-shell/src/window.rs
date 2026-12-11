@@ -13,6 +13,7 @@ use blitz_traits::events::{
     BlitzPointerEvent, BlitzPointerId, BlitzWheelDelta, BlitzWheelEvent, MouseEventButton,
     MouseEventButtons, PointerCoords, PointerDetails, UiEvent,
 };
+use blitz_traits::frame_trace::{self, Phase};
 use blitz_traits::shell::Viewport;
 use winit::dpi::{LogicalPosition, PhysicalInsets, PhysicalPosition};
 use winit::keyboard::PhysicalKey;
@@ -236,6 +237,10 @@ pub struct View<Rend: WindowRenderer> {
     redraw_asked: Arc<std::sync::atomic::AtomicBool>,
     /// The last `redraw` presented a frame and asked for no next one.
     last_frame_settled: bool,
+    /// polyvox R-OZL.6: the frame trace's phase times and counts gathered
+    /// for this window since its last frame, and its frame number.
+    trace_sample: frame_trace::FrameSample,
+    trace_frame: u64,
     /// polyvox-vrc R-OMQ.1: an animation frame waiting for the display's next
     /// refresh ([`next_animation_frame`]); the event loop asks for it in
     /// `about_to_wait` once due. Any frame that paints first clears it.
@@ -391,6 +396,8 @@ impl<Rend: WindowRenderer> View<Rend> {
             owed_paint_done_at: None,
             redraw_asked,
             last_frame_settled: false,
+            trace_sample: frame_trace::FrameSample::default(),
+            trace_frame: 0,
             anim_frame_due: None,
             anim_frame_fired: None,
             frame_period: None,
@@ -649,7 +656,11 @@ impl<Rend: WindowRenderer> View<Rend> {
     pub fn poll(&mut self) -> bool {
         if let Some(waker) = &self.waker {
             let cx = std::task::Context::from_waker(waker);
-            if self.doc.poll(Some(cx)) {
+            let polled = self.doc.poll(Some(cx));
+            if frame_trace::enabled() {
+                self.trace_sample.drain();
+            }
+            if polled {
                 self.doc_polled = true;
                 #[cfg(feature = "accessibility")]
                 {
@@ -759,6 +770,9 @@ impl<Rend: WindowRenderer> View<Rend> {
                     .set_size(width + sa.left + sa.right, height + sa.top + sa.bottom);
             }
             self.renderer.render(|scene| {
+                // polyvox R-OZL.6: the paint walk's time. Custom widgets and
+                // the renderer's rasterization take theirs back out of it.
+                let trace = frame_trace::start();
                 paint_scene(
                     scene,
                     &mut inner,
@@ -767,8 +781,12 @@ impl<Rend: WindowRenderer> View<Rend> {
                     height,
                     insets.left,
                     insets.top,
-                )
+                );
+                frame_trace::end(Phase::Paint, trace);
             });
+            if painted {
+                frame_trace::count(frame_trace::Count::PaintedArea, u64::from(width) * u64::from(height));
+            }
         }
 
         // Sampled after the paint, not before it (polyvox-vrc R-OMR.1). A
@@ -789,6 +807,10 @@ impl<Rend: WindowRenderer> View<Rend> {
             .flatten();
 
         drop(inner);
+
+        if frame_trace::enabled() {
+            self.emit_frame_trace(painted);
+        }
 
         if painted {
             self.reveal_after_frame();
@@ -991,7 +1013,32 @@ impl<Rend: WindowRenderer> View<Rend> {
     pub fn handle_apple_standard_keybinding(&mut self, command: &str) {
         use blitz_traits::SmolStr;
         let event = UiEvent::AppleStandardKeybinding(SmolStr::new(command));
+        self.dispatch_ui_event(event);
+    }
+
+    /// polyvox R-OZL.6: input dispatch into the document, timed for the
+    /// frame trace as the next frame's `events`.
+    fn dispatch_ui_event(&mut self, event: UiEvent) {
+        let trace = frame_trace::start();
         self.doc.handle_ui_event(event);
+        if trace.is_some() {
+            frame_trace::end(Phase::Events, trace);
+            self.trace_sample.drain();
+        }
+    }
+
+    /// polyvox R-OZL.6: hand this window's frame to the trace sink.
+    fn emit_frame_trace(&mut self, painted: bool) {
+        self.trace_sample.drain();
+        self.trace_frame += 1;
+        frame_trace::emit(&frame_trace::FrameRecord {
+            window: self.window.id().into_raw() as u64,
+            frame: self.trace_frame,
+            at: std::time::Instant::now(),
+            painted,
+            sample: self.trace_sample,
+        });
+        self.trace_sample = frame_trace::FrameSample::default();
     }
 
     pub fn handle_winit_event(&mut self, event: WindowEvent) {
@@ -1065,7 +1112,7 @@ impl<Rend: WindowRenderer> View<Rend> {
                 inner.viewport_mut().color_scheme = color_scheme;
             }
             WindowEvent::Ime(ime_event) => {
-                self.doc.handle_ui_event(UiEvent::Ime(winit_ime_to_blitz(ime_event)));
+                self.dispatch_ui_event(UiEvent::Ime(winit_ime_to_blitz(ime_event)));
                 self.request_redraw();
             },
             WindowEvent::ModifiersChanged(new_state) => {
@@ -1124,7 +1171,7 @@ impl<Rend: WindowRenderer> View<Rend> {
                     UiEvent::KeyUp(key_event_data)
                 };
 
-                self.doc.handle_ui_event(event);
+                self.dispatch_ui_event(event);
             }
             WindowEvent::PointerEntered { /*device_id*/.. } => {}
             WindowEvent::PointerLeft { position, primary, kind, .. } => {
@@ -1157,7 +1204,7 @@ impl<Rend: WindowRenderer> View<Rend> {
                         active_pointers: Arc::clone(&self.active_events),
                     };
 
-                    self.doc.handle_ui_event(UiEvent::PointerCancel(event));
+                    self.dispatch_ui_event(UiEvent::PointerCancel(event));
                     self.request_redraw();
                 } else if id == BlitzPointerId::Mouse {
                     // polyvox R-OJL.2: a mouse leaving the window ends hover,
@@ -1176,7 +1223,7 @@ impl<Rend: WindowRenderer> View<Rend> {
                         element: Default::default(),
                         active_pointers: Arc::clone(&self.active_events),
                     };
-                    self.doc.handle_ui_event(UiEvent::PointerLeave(event));
+                    self.dispatch_ui_event(UiEvent::PointerLeave(event));
                     self.request_redraw();
                 }
             }
@@ -1198,7 +1245,7 @@ impl<Rend: WindowRenderer> View<Rend> {
                 if id != BlitzPointerId::Mouse {
                     self.update_active_pointer(&event);
                 }
-                self.doc.handle_ui_event(UiEvent::PointerMove(event));
+                self.dispatch_ui_event(UiEvent::PointerMove(event));
             }
             WindowEvent::PointerButton { button, state, primary, position, .. } => {
                 let id = button_source_to_blitz(&button);
@@ -1249,7 +1296,7 @@ impl<Rend: WindowRenderer> View<Rend> {
                         element: Default::default(),
                         active_pointers: Arc::clone(&self.active_events),
                     };
-                    self.doc.handle_ui_event(UiEvent::PointerMove(event));
+                    self.dispatch_ui_event(UiEvent::PointerMove(event));
                 }
 
                 if id != BlitzPointerId::Mouse && state == ElementState::Released {
@@ -1263,7 +1310,7 @@ impl<Rend: WindowRenderer> View<Rend> {
                     ElementState::Released => UiEvent::PointerUp(event),
                 };
 
-                self.doc.handle_ui_event(event);
+                self.dispatch_ui_event(event);
                 self.request_redraw();
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1285,7 +1332,7 @@ impl<Rend: WindowRenderer> View<Rend> {
                     element: Default::default()
                 };
 
-                self.doc.handle_ui_event(UiEvent::Wheel(event));
+                self.dispatch_ui_event(UiEvent::Wheel(event));
             }
             WindowEvent::Focused(_) => {}
             WindowEvent::TouchpadPressure { .. } => {}

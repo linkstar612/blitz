@@ -3,6 +3,7 @@
 use blitz_traits::node_id::NodeId;
 use std::cell::RefCell;
 
+use blitz_traits::frame_trace::{self, Phase};
 use debug_timer::debug_timer;
 use kurbo::{Affine, Rect};
 use parley::LayoutContext;
@@ -46,6 +47,10 @@ impl BaseDocument {
             return;
         }
 
+        // polyvox R-OZL.6: resource intake, scroll animation and device
+        // changes count as style: they decide what the traversal restyles.
+        let trace = frame_trace::start();
+
         // Process messages that have been sent to our message channel (e.g. loaded resource)
         self.handle_messages();
 
@@ -59,6 +64,7 @@ impl BaseDocument {
         // `handle_messages` above must still run so that loaded resources are ingested and
         // this state can clear.
         if self.has_pending_critical_resources() {
+            frame_trace::end(Phase::Style, trace);
             return;
         }
 
@@ -86,6 +92,8 @@ impl BaseDocument {
         // we need to resolve stylist first since it will need to drive our layout bits
         self.resolve_stylist(current_time_for_animations);
         timer.record_time("style");
+        frame_trace::end(Phase::Style, trace);
+        let trace = frame_trace::start();
 
         // Non-incremental mode is "every node is damaged every frame": mark the
         // whole tree and let the same damage pipeline reconstruct and relayout
@@ -111,6 +119,8 @@ impl BaseDocument {
         // pseudo-element box construction), fetching any not-yet-loaded images.
         self.flush_pending_style_images();
         timer.record_time("pconstruct");
+        frame_trace::end(Phase::Construct, trace);
+        let trace = frame_trace::start();
 
         // Next we resolve layout with the data resolved by stlist
         self.resolve_layout();
@@ -123,6 +133,8 @@ impl BaseDocument {
         // Resolve transforms
         self.resolve_transforms(root_node_id);
         timer.record_time("transform");
+        frame_trace::end(Phase::Layout, trace);
+        let trace = frame_trace::start();
 
         // Build paint children / stacking contexts for damaged subtrees. Runs
         // after layout and transforms so that stacking-context roots created by
@@ -144,6 +156,9 @@ impl BaseDocument {
         // restyle is picked up on the next resolve pass; a redraw is requested
         // if the hovered node actually changes.
         self.refresh_hover();
+        // The paint tree build, damage clearing and hover hit test: paint
+        // preparation, not layout.
+        frame_trace::end(Phase::Paint, trace);
 
         let mut subdoc_is_animating = false;
         for &node_id in &self.sub_document_nodes {

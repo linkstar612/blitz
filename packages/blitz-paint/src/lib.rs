@@ -126,7 +126,16 @@ fn build_custom_widget_scenes(
     // Process scenes for every custom widget in the document
     let custom_widget_node_ids = doc.custom_widget_node_ids();
     for node_id in custom_widget_node_ids.into_iter() {
-        if let Some(scene) = process_custom_widget_node(doc, render_ctx, node_id, scale, initial) {
+        // polyvox R-OZL.6: a widget's paint is its own phase, taken out of
+        // the paint walk's time that the shell records around it.
+        let trace = blitz_traits::frame_trace::start();
+        let painted = process_custom_widget_node(doc, render_ctx, node_id, scale, initial);
+        if let Some(t) = trace {
+            let us = t.elapsed().as_micros() as u64;
+            blitz_traits::frame_trace::add_us(blitz_traits::frame_trace::Phase::Widget, us);
+            blitz_traits::frame_trace::sub_us(blitz_traits::frame_trace::Phase::Paint, us);
+        }
+        if let Some(scene) = painted {
             custom_widget_scenes.insert((doc_id, node_id), scene);
         }
     }

@@ -678,6 +678,7 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+            blitz_traits::frame_trace::count(blitz_traits::frame_trace::Count::LaidOut, 1);
             tree.compute_child_layout_internal(node_id, inputs, None)
         })
     }

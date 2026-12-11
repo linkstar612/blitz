@@ -1345,6 +1345,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
         note_child: F,
     ) {
         if let Some(el) = node.as_element() {
+            blitz_traits::frame_trace::count(blitz_traits::frame_trace::Count::Restyled, 1);
             // let mut data = el.mutate_data().unwrap();
             let mut data = unsafe { el.ensure_data() };
             recalc_style_at(self, context, el, &mut data, note_child);
