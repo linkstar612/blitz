@@ -4,7 +4,8 @@ use crate::events::{
     BlitzKeyboardData, NativeConverter, NativeFocusData, NativeFormData, NativePointerData,
     NativeScrollData, NativeTouchData, NativeWheelData, NodeHandle,
 };
-use crate::mutation_writer::{DioxusState, MutationWriter};
+use crate::mutation_writer::{DioxusState, MutationWriter, TimedWriter};
+use blitz_traits::frame_trace::{self, Phase};
 use crate::{attr_qual_name, qual_name};
 use blitz_dom::{
     Attribute, BaseDocument, DEFAULT_CSS, DocGuard, DocGuardMut, Document, DocumentConfig,
@@ -245,12 +246,34 @@ impl Document for DioxusDocument {
             }
         }
 
+        // polyvox R-OZL.6: with the frame trace on, the render is split into
+        // the diff (`vdom`) and the document writes it makes (`apply`). The
+        // mutator's flush on drop is document work too.
+        let trace = frame_trace::start();
+        let mut apply_us = 0;
         let mut inner = self.inner.borrow_mut();
         let mut writer = MutationWriter::new(&mut inner, &mut self.vdom_state);
-        self.vdom.render_immediate(&mut writer);
-        drop(writer);
+        if trace.is_some() {
+            let mut timed = TimedWriter {
+                inner: &mut writer,
+                apply_us: 0,
+            };
+            self.vdom.render_immediate(&mut timed);
+            apply_us = timed.apply_us;
+            let flush = std::time::Instant::now();
+            drop(writer);
+            apply_us += flush.elapsed().as_micros() as u64;
+        } else {
+            self.vdom.render_immediate(&mut writer);
+            drop(writer);
+        }
         drop(inner);
         self.flush_queued_mounted_events();
+        if let Some(t) = trace {
+            let total = t.elapsed().as_micros() as u64;
+            frame_trace::add_us(Phase::Apply, apply_us);
+            frame_trace::add_us(Phase::Vdom, total.saturating_sub(apply_us));
+        }
 
         true
     }

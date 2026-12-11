@@ -443,3 +443,74 @@ fn set_attribute_inner(
         }
     }
 }
+
+/// polyvox R-OZL.6: a [`MutationWriter`] that sums the time spent writing
+/// mutations into the document, so a frame trace can tell the framework's
+/// diff (`vdom`) from the document work it causes (`apply`). Used only
+/// while the frame trace is on.
+pub(crate) struct TimedWriter<'w, 'a> {
+    pub(crate) inner: &'w mut MutationWriter<'a>,
+    pub(crate) apply_us: u64,
+}
+
+macro_rules! timed {
+    ($self:ident, $call:expr) => {{
+        let t = std::time::Instant::now();
+        $call;
+        $self.apply_us += t.elapsed().as_micros() as u64;
+    }};
+}
+
+impl WriteMutations for TimedWriter<'_, '_> {
+    fn assign_node_id(&mut self, path: &'static [u8], id: ElementId) {
+        timed!(self, self.inner.assign_node_id(path, id))
+    }
+    fn create_placeholder(&mut self, id: ElementId) {
+        timed!(self, self.inner.create_placeholder(id))
+    }
+    fn create_text_node(&mut self, value: &str, id: ElementId) {
+        timed!(self, self.inner.create_text_node(value, id))
+    }
+    fn append_children(&mut self, id: ElementId, m: usize) {
+        timed!(self, self.inner.append_children(id, m))
+    }
+    fn insert_nodes_after(&mut self, id: ElementId, m: usize) {
+        timed!(self, self.inner.insert_nodes_after(id, m))
+    }
+    fn insert_nodes_before(&mut self, id: ElementId, m: usize) {
+        timed!(self, self.inner.insert_nodes_before(id, m))
+    }
+    fn replace_node_with(&mut self, id: ElementId, m: usize) {
+        timed!(self, self.inner.replace_node_with(id, m))
+    }
+    fn replace_placeholder_with_nodes(&mut self, path: &'static [u8], m: usize) {
+        timed!(self, self.inner.replace_placeholder_with_nodes(path, m))
+    }
+    fn remove_node(&mut self, id: ElementId) {
+        timed!(self, self.inner.remove_node(id))
+    }
+    fn push_root(&mut self, id: ElementId) {
+        timed!(self, self.inner.push_root(id))
+    }
+    fn set_node_text(&mut self, value: &str, id: ElementId) {
+        timed!(self, self.inner.set_node_text(value, id))
+    }
+    fn set_attribute(
+        &mut self,
+        local_name: &'static str,
+        ns: Option<&'static str>,
+        value: &AttributeValue,
+        id: ElementId,
+    ) {
+        timed!(self, self.inner.set_attribute(local_name, ns, value, id))
+    }
+    fn load_template(&mut self, template: Template, index: usize, id: ElementId) {
+        timed!(self, self.inner.load_template(template, index, id))
+    }
+    fn create_event_listener(&mut self, name: &'static str, id: ElementId) {
+        timed!(self, self.inner.create_event_listener(name, id))
+    }
+    fn remove_event_listener(&mut self, name: &'static str, id: ElementId) {
+        timed!(self, self.inner.remove_event_listener(name, id))
+    }
+}
