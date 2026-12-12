@@ -21,6 +21,7 @@ use selectors::matching::ElementSelectorFlags;
 use style::Atom;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::stylesheets::OriginSet;
+use style::values::GenericAtomIdent;
 use style_dom::ElementState;
 use thin_vec::ThinVec;
 
@@ -310,6 +311,50 @@ impl DocumentMutator<'_> {
             .filter(|attr| !existing_names.contains(&attr.name))
         {
             self.set_attribute(node_id, attr.name, &attr.value);
+        }
+    }
+
+    /// Whether a write to (or removal of) `style` leaves the exact path that
+    /// `restyle_for_attribute_change` gives it (the element alone, the
+    /// snapshot diff for the selectors that read it) for the saturated
+    /// hints: the element's subtree and its parent's (polyvox R-OZO.11).
+    fn style_write_takes_subtree_hints(&self, attr: &LocalName) -> bool {
+        *attr == local_name!("style")
+            && (legacy_style_hints() || self.style_attribute_drives_structure())
+    }
+
+    /// Whether a selector reads the `style` attribute where the snapshot diff
+    /// does not reach it. Stylo's attribute invalidation follows the
+    /// combinators out of the written element (self, descendants, later
+    /// siblings) but leaves `:has()` to the embedder's
+    /// `RelativeSelectorInvalidator`, which blitz does not run, and leaves
+    /// `:nth-child(.. of ..)` to the embedder restyling the siblings. Such a
+    /// selector keeps the saturated hints, which re-match the parent and
+    /// every sibling. Both sit behind Stylo prefs blitz leaves off today
+    /// (`layout.css.has-selector.enabled`, `layout.css.nth-child-of.enabled`),
+    /// so this guards the day they turn on, for two hash lookups per origin.
+    fn style_attribute_drives_structure(&self) -> bool {
+        let style = GenericAtomIdent(local_name!("style"));
+        self.doc.stylist.iter_origins().any(|(data, _)| {
+            data.relative_selector_invalidation_map()
+                .other_attribute_affecting_selectors
+                .contains_key(&style)
+                || data.might_have_nth_of_attribute_dependency(&style)
+        })
+    }
+
+    /// Restyle the parent's subtree: the element's siblings and the parent
+    /// itself re-match every selector.
+    fn restyle_parent_subtree(&mut self, node_id: NodeId) {
+        let Some(parent_id) = self.doc.nodes[node_id].parent else {
+            return;
+        };
+        let parent = &mut self.doc.nodes[parent_id];
+        if let Some(mut data) = parent
+            .try_stylo_element_data_mut()
+            .and_then(|s| s.get_mut())
+        {
+            data.hint |= RestyleHint::restyle_subtree();
         }
     }
 
@@ -720,6 +765,10 @@ impl DocumentMutator<'_> {
     /// whose selectors depend on the attribute. `style`, `class` and `id` reach layout only
     /// through the computed style (whose diff yields the damage); other attributes may not.
     fn restyle_for_attribute_change(&mut self, node_id: NodeId, attr: &LocalName) {
+        // polyvox R-OZO.11: an inline style write (a Rust-driven opacity or transform tween
+        // writes one per frame) keeps the element-only hint below unless a `:has()` or
+        // `:nth-child(of)` reads `style`, which the snapshot diff does not reach.
+        let style_subtree_hints = self.style_write_takes_subtree_hints(attr);
         let node = &mut self.doc.nodes[node_id];
         let is_style = *attr == local_name!("style");
         // Attributes that box construction or layout read directly. Any other attribute only
@@ -764,6 +813,9 @@ impl DocumentMutator<'_> {
             if restyles_subtree {
                 data.hint |= RestyleHint::RESTYLE_DESCENDANTS;
             }
+            if style_subtree_hints {
+                data.hint |= RestyleHint::restyle_subtree();
+            }
             if read_by_layout {
                 data.damage.insert(ALL_DAMAGE);
             }
@@ -773,6 +825,10 @@ impl DocumentMutator<'_> {
         }
         // Mark ancestors dirty so the style traversal visits this subtree.
         node.mark_ancestors_dirty();
+        if style_subtree_hints {
+            // The `:has()` or `:nth-child(of)` can sit on the parent or a sibling.
+            self.restyle_parent_subtree(node_id);
+        }
     }
 
     /// Restyle an in-document element whose child list changed, `changed` being the position
@@ -3133,5 +3189,264 @@ mod test {
                 m.insert_nodes_before(ids[1], &[new]);
             },
         );
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// polyvox R-OZO.11: the subtree hints an inline style write used to
+    /// take, so the scope test can print both arms from one build.
+    static LEGACY_STYLE_HINTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn legacy_style_hints() -> bool {
+    LEGACY_STYLE_HINTS.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn legacy_style_hints() -> bool {
+    false
+}
+
+#[cfg(test)]
+mod inline_style_restyle_scope {
+    //! polyvox R-OZO.11: an inline style write restyles the element and the
+    //! children its cascade reaches, not its parent's whole subtree, and
+    //! every selector and inherited value that reads it still follows.
+    use crate::{Attribute, BaseDocument, DocumentConfig, qual_name};
+    use blitz_traits::node_id::NodeId;
+    use blitz_traits::shell::{ColorScheme, Viewport};
+    use style::servo_arc::Arc as ServoArc;
+
+    const ROWS: usize = 50;
+    const SHEET: &str = "span { color: rgb(0, 0, 0); } \
+        .row > span { color: inherit; } \
+        .sib { color: rgb(0, 0, 0); } \
+        #panel[style*=\"opacity: 0.5\"] + .sib { color: rgb(255, 0, 0); }";
+    /// Selectors whose combinators run out of the panel, which the snapshot
+    /// diff follows.
+    const DOWN_SHEET: &str = "span { color: rgb(0, 0, 0); } \
+        #panel[style*=\"opacity: 0.5\"] > .row { color: rgb(0, 0, 255); } \
+        #panel[style*=\"opacity: 0.5\"] .row > span { color: rgb(0, 255, 0); }";
+    /// A `:has()` anchored on the panel's parent, which it does not.
+    const HAS_SHEET: &str = ".sib { color: rgb(0, 0, 0); } \
+        #page:has(> #panel[style*=\"opacity: 0.5\"]) > .sib { color: rgb(0, 0, 255); }";
+
+    struct Page {
+        doc: BaseDocument,
+        panel: NodeId,
+        /// The span in the panel's first row.
+        span: NodeId,
+        /// The panel's next sibling, then the one after it.
+        sibs: [NodeId; 2],
+    }
+
+    /// `#page` holds `#panel` (ROWS rows of `div.row > span`) and ROWS
+    /// `div.sib > span` after it: about two hundred elements under the
+    /// panel's parent.
+    fn page() -> Page {
+        page_with(SHEET)
+    }
+
+    fn page_with(sheet: &str) -> Page {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(sheet));
+        let root_id = doc.root_node().id;
+        let attr = |name, value: &str| Attribute {
+            name,
+            value: value.to_string(),
+        };
+        let mut m = doc.mutate();
+        let html = m.create_element(qual_name!("html"), vec![]);
+        let body = m.create_element(qual_name!("body"), vec![]);
+        let page = m.create_element(qual_name!("div"), vec![attr(qual_name!("id"), "page")]);
+        let panel = m.create_element(qual_name!("div"), vec![attr(qual_name!("id"), "panel")]);
+        let mut span = None;
+        for _ in 0..ROWS {
+            let row = m.create_element(qual_name!("div"), vec![attr(qual_name!("class"), "row")]);
+            let s = m.create_element(qual_name!("span"), vec![]);
+            let text = m.create_text_node("row");
+            m.append_children(s, &[text]);
+            m.append_children(row, &[s]);
+            m.append_children(panel, &[row]);
+            span.get_or_insert(s);
+        }
+        m.append_children(page, &[panel]);
+        let mut sibs = Vec::new();
+        for _ in 0..ROWS {
+            let sib = m.create_element(qual_name!("div"), vec![attr(qual_name!("class"), "sib")]);
+            let s = m.create_element(qual_name!("span"), vec![]);
+            m.append_children(sib, &[s]);
+            m.append_children(page, &[sib]);
+            sibs.push(sib);
+        }
+        m.append_children(body, &[page]);
+        m.append_children(html, &[body]);
+        m.append_children(root_id, &[html]);
+        drop(m);
+        doc.resolve_at_frame_time();
+        Page {
+            doc,
+            panel,
+            span: span.expect("a row"),
+            sibs: [sibs[0], sibs[1]],
+        }
+    }
+
+    /// Every element's computed style, by identity: a restyle replaces it.
+    fn styles(doc: &BaseDocument) -> Vec<(NodeId, usize)> {
+        doc.nodes
+            .iter()
+            .filter_map(|(id, node)| {
+                let style = node.primary_styles()?;
+                Some((id, ServoArc::raw_ptr(&style).as_ptr() as usize))
+            })
+            .collect()
+    }
+
+    fn restyled(before: &[(NodeId, usize)], doc: &BaseDocument) -> usize {
+        let after = styles(doc);
+        before
+            .iter()
+            .filter(|(id, ptr)| after.iter().any(|(a, p)| a == id && p != ptr))
+            .count()
+    }
+
+    fn rgb(doc: &BaseDocument, id: NodeId) -> (u8, u8, u8) {
+        let c = doc.nodes[id].primary_styles().unwrap().clone_color();
+        let to = |v: f32| (v * 255.0).round() as u8;
+        (to(c.components.0), to(c.components.1), to(c.components.2))
+    }
+
+    fn opacity(doc: &BaseDocument, id: NodeId) -> f32 {
+        doc.nodes[id].primary_styles().unwrap().clone_opacity()
+    }
+
+    fn write(doc: &mut BaseDocument, id: NodeId, style: Option<&str>) {
+        let mut m = doc.mutate();
+        match style {
+            Some(v) => m.set_attribute(id, qual_name!("style"), v),
+            None => m.clear_attribute(id, qual_name!("style")),
+        }
+        drop(m);
+        doc.resolve_at_frame_time();
+    }
+
+    /// Elements restyled by each of four tween frames on the panel, and the
+    /// wall time of those four writes and resolves.
+    fn tween(legacy: bool) -> (Vec<usize>, std::time::Duration, Page) {
+        super::LEGACY_STYLE_HINTS.with(|c| c.set(legacy));
+        let mut p = page();
+        write(&mut p.doc, p.panel, Some("opacity: 0.25; transform: translateY(9px)"));
+        let mut counts = Vec::new();
+        let mut spent = std::time::Duration::ZERO;
+        for step in [0.375f32, 0.5, 0.625, 0.75] {
+            let before = styles(&p.doc);
+            let px = 18.0 * (1.0 - step);
+            let t = std::time::Instant::now();
+            write(&mut p.doc, p.panel, Some(&format!("opacity: {step}; transform: translateY({px}px)")));
+            spent += t.elapsed();
+            counts.push(restyled(&before, &p.doc));
+        }
+        super::LEGACY_STYLE_HINTS.with(|c| c.set(false));
+        (counts, spent, p)
+    }
+
+    #[test]
+    fn a_tween_frame_restyles_the_panel_and_its_children_only() {
+        let (old, old_time, _) = tween(true);
+        let (counts, time, Page { doc, panel, sibs, .. }) = tween(false);
+        eprintln!(
+            "[R-OZO.11] restyled per tween frame: subtree hints {old:?} in {old_time:?}, \
+             exact {counts:?} in {time:?}"
+        );
+        assert!((opacity(&doc, panel) - 0.75).abs() < 1e-6);
+        // Every frame recascades the panel and its ROWS rows: Stylo's
+        // Servo-mode style difference never reports a change that raises
+        // damage as reset-only (the `reset_only` FIXME in its
+        // servo/restyle_damage.rs), so the panel's new opacity and
+        // transform recascade its children, and a
+        // row whose values stay put stops it there. 0.5 flips the `+ .sib`
+        // rule on and 0.625 off again, which restyles that sibling and, as
+        // its `color` changed and inherits, the sibling's span.
+        let most = [ROWS + 1, ROWS + 3, ROWS + 3, ROWS + 1];
+        assert!(
+            counts.iter().zip(most).all(|(&n, m)| n <= m),
+            "a frame restyled past the panel, its rows and the flipped sibling: \
+             {counts:?}, at most {most:?}"
+        );
+        assert_eq!(rgb(&doc, sibs[0]), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_selector_on_the_attribute_still_follows_it() {
+        let Page { mut doc, panel, sibs, .. } = page();
+        write(&mut doc, panel, Some("opacity: 0.5"));
+        assert_eq!(rgb(&doc, sibs[0]), (255, 0, 0), "the + rule did not see the write");
+        assert_eq!(rgb(&doc, sibs[1]), (0, 0, 0));
+        write(&mut doc, panel, Some("opacity: 0.75"));
+        assert_eq!(rgb(&doc, sibs[0]), (0, 0, 0), "the + rule did not see the second write");
+        write(&mut doc, panel, Some("opacity: 0.5"));
+        write(&mut doc, panel, None);
+        assert_eq!(rgb(&doc, sibs[0]), (0, 0, 0), "the + rule did not see the removal");
+        assert!((opacity(&doc, panel) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_child_or_descendant_selector_on_the_attribute_still_follows_it() {
+        let Page { mut doc, panel, span, .. } = page_with(DOWN_SHEET);
+        assert!(
+            !doc.mutate().style_attribute_drives_structure(),
+            "these selectors keep the exact path"
+        );
+        let row = doc.nodes[span].parent.expect("the span's row");
+        let row_color = rgb(&doc, row);
+        write(&mut doc, panel, Some("opacity: 0.5"));
+        assert_eq!(rgb(&doc, row), (0, 0, 255), "the > rule did not see the write");
+        assert_eq!(rgb(&doc, span), (0, 255, 0), "the descendant rule did not see the write");
+        write(&mut doc, panel, Some("opacity: 0.75"));
+        assert_eq!(rgb(&doc, row), row_color, "the > rule did not see the second write");
+        assert_eq!(rgb(&doc, span), (0, 0, 0), "the descendant rule did not see the second write");
+        write(&mut doc, panel, Some("opacity: 0.5"));
+        write(&mut doc, panel, None);
+        assert_eq!(rgb(&doc, row), row_color, "the > rule did not see the removal");
+        assert_eq!(rgb(&doc, span), (0, 0, 0), "the descendant rule did not see the removal");
+    }
+
+    #[test]
+    fn a_has_selector_on_the_attribute_still_follows_it() {
+        // blitz leaves Stylo's `:has()` pref off, which drops the rule at
+        // parse time. The pref is a process-wide atomic and no other test
+        // here parses `:has()`, so it stays on rather than racing a reset.
+        style_config::set_pref!("layout.css.has-selector.enabled", true);
+        let Page { mut doc, panel, sibs, .. } = page_with(HAS_SHEET);
+        assert!(
+            doc.mutate().style_attribute_drives_structure(),
+            "a :has() on `style` takes the saturated hints"
+        );
+        write(&mut doc, panel, Some("opacity: 0.5"));
+        assert_eq!(rgb(&doc, sibs[1]), (0, 0, 255), "the :has() rule did not see the write");
+        write(&mut doc, panel, Some("opacity: 0.75"));
+        assert_eq!(rgb(&doc, sibs[1]), (0, 0, 0), "the :has() rule did not see the second write");
+        write(&mut doc, panel, Some("opacity: 0.5"));
+        assert_eq!(rgb(&doc, sibs[1]), (0, 0, 255), "the :has() rule did not see the third write");
+        write(&mut doc, panel, None);
+        assert_eq!(rgb(&doc, sibs[1]), (0, 0, 0), "the :has() rule did not see the removal");
+    }
+
+    #[test]
+    fn an_inherited_value_still_reaches_the_grandchildren() {
+        let Page { mut doc, panel, span, .. } = page();
+        write(&mut doc, panel, Some("color: rgb(0, 0, 255)"));
+        assert_eq!(rgb(&doc, span), (0, 0, 255));
+        write(&mut doc, panel, Some("color: rgb(0, 128, 0)"));
+        assert_eq!(rgb(&doc, span), (0, 128, 0));
+        write(&mut doc, panel, None);
+        assert_eq!(rgb(&doc, span), (0, 0, 0));
     }
 }
