@@ -59,6 +59,28 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             return prev_hover_node_id;
         }
 
+        self.dispatch_hover_change(prev_hover_node_id, hover_node_id, event);
+
+        hover_node_id
+    }
+
+    /// End hover when the pointer leaves the document, dispatching out/leave
+    /// events to the previously hovered chain
+    pub fn handle_pointer_leave(&mut self, event: &BlitzPointerEvent) {
+        let mut doc = self.doc.inner_mut();
+        let prev_hover_node_id = doc.hover_node_id;
+        doc.clear_hover();
+        drop(doc);
+
+        self.dispatch_hover_change(prev_hover_node_id, None, event);
+    }
+
+    fn dispatch_hover_change(
+        &mut self,
+        prev_hover_node_id: Option<NodeId>,
+        hover_node_id: Option<NodeId>,
+        event: &BlitzPointerEvent,
+    ) {
         let doc = self.doc.inner();
         let mut old_chain = prev_hover_node_id
             .map(|id| doc.node_chain(id))
@@ -143,34 +165,6 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 }
             }
         }
-
-        hover_node_id
-    }
-
-    /// The pointer left the window (polyvox R-OJL.2). Hover is cleared, as
-    /// it is when no element is under the pointer, and the hovered element
-    /// gets `pointerout`/`mouseout` and its whole chain `pointerleave`/
-    /// `mouseleave`, innermost first, as Chromium sends them. Without this
-    /// the last hovered element kept `:hover` (and its `mouseenter` state)
-    /// until the pointer came back.
-    pub fn handle_pointer_leave(&mut self, event: &BlitzPointerEvent) {
-        let prev_hover_node_id = self.doc.inner().hover_node_id;
-        self.doc.inner_mut().clear_hover();
-        let Some(target) = prev_hover_node_id else {
-            return;
-        };
-        let chain = self.doc.inner().node_chain(target);
-        let is_mouse = event.is_mouse();
-        self.handle_dom_event(DomEvent::new(target, DomEventData::PointerOut(event.clone())));
-        if is_mouse {
-            self.handle_dom_event(DomEvent::new(target, DomEventData::MouseOut(event.clone())));
-        }
-        for node_id in chain {
-            self.handle_dom_event(DomEvent::new(node_id, DomEventData::PointerLeave(event.clone())));
-            if is_mouse {
-                self.handle_dom_event(DomEvent::new(node_id, DomEventData::MouseLeave(event.clone())));
-            }
-        }
     }
 
     /// polyvox R-OLR.2: touch has no hover. While a finger is down, hover
@@ -185,16 +179,17 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
     }
 
     pub fn handle_ui_event(&mut self, event: UiEvent) {
-        if let UiEvent::PointerLeave(data) = &event {
-            self.handle_pointer_leave(data);
-            return;
-        }
         let doc = self.doc.inner();
 
-        let mut should_clear_hover = false;
+        // A non-hovering pointer (finger) ends hover once it is lifted or cancelled
+        let mut hover_end_event = None;
         let mut hover_node_id = doc.hover_node_id;
         let focussed_node_id = doc.focus_node_id;
+        let prev_hover = doc.hover_state();
         drop(doc);
+
+        // A document the pointer has left has no say over the cursor
+        let is_leave = matches!(event, UiEvent::PointerLeave(_));
 
         // Update document input state (hover, focus, active, etc)
         match &event {
@@ -260,7 +255,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 // polyvox R-OLR.2: any finger lift ends hover, not only the
                 // primary one, so `:hover` never sticks to a row after a drag.
                 if matches!(event.id, BlitzPointerId::Finger(_)) {
-                    should_clear_hover = true;
+                    hover_end_event = Some(event.clone());
                 }
             }
             UiEvent::PointerCancel(event) => {
@@ -271,8 +266,12 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 doc.unactive_node();
 
                 if matches!(event.id, BlitzPointerId::Finger(_)) {
-                    should_clear_hover = true;
+                    hover_end_event = Some(event.clone());
                 }
+            }
+            UiEvent::PointerLeave(event) => {
+                self.handle_pointer_leave(event);
+                hover_node_id = None;
             }
             _ => {}
         };
@@ -289,12 +288,12 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             UiEvent::PointerUp(_) => hover_node_id,
             UiEvent::PointerDown(_) => hover_node_id,
             UiEvent::PointerCancel(_) => hover_node_id,
+            UiEvent::PointerLeave(_) => hover_node_id,
             UiEvent::Wheel(_) => hover_node_id,
             UiEvent::KeyUp(_) => focussed_node_id,
             UiEvent::KeyDown(_) => focussed_node_id,
             UiEvent::Ime(_) => focussed_node_id,
             UiEvent::AppleStandardKeybinding(_) => focussed_node_id,
-            UiEvent::PointerLeave(_) => return,
         };
         // Fall back to the root element. A document without a root element (e.g. an
         // empty iframe sub-document) has no event target, so there is nothing to do.
@@ -342,6 +341,8 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                     DomEventData::TouchCancel,
                 );
             }
+            // Out/leave events were dispatched by `handle_pointer_leave`
+            UiEvent::PointerLeave(_) => {}
             UiEvent::Wheel(data) => {
                 self.handle_dom_event(DomEvent::new(target, DomEventData::Wheel(data)))
             }
@@ -360,22 +361,15 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 self.run_default_action(&mut dom_event);
                 self.process_queue();
             }
-            UiEvent::PointerLeave(_) => {}
         };
 
         // Update document input state (hover, focus, active, etc)
-        // polyvox R-OLR.2: a finger lift ends hover the way the pointer
-        // leaving the window does, with `pointerout`/`pointerleave`, so an
-        // element that lit itself on `pointerenter` (the settings rail's
-        // rows) goes dark again. Clearing hover silently left every row a
-        // drag ended on lit, so a scroll looked like it selected rows.
-        if should_clear_hover {
-            match &finger_lift {
-                Some(lift) => self.handle_pointer_leave(lift),
-                None => {
-                    self.doc.inner_mut().clear_hover();
-                }
-            }
+        // polyvox R-OLR.2: a finger lift (any finger, see above) ends hover
+        // the way the pointer leaving the window does, with `pointerout`/
+        // `pointerleave`, so an element that lit itself on `pointerenter` (the
+        // settings rail's rows) goes dark again.
+        if let Some(event) = hover_end_event {
+            self.handle_pointer_leave(&event);
         }
 
         // polyvox R-OLR.2: the lifted finger's press is spent. Another finger
@@ -385,6 +379,13 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             if doc.touch_press.is_some_and(|press| press.id == lift.id) {
                 doc.touch_press = None;
             }
+        }
+
+        // Update the cursor once the event (including any forwarding to a
+        // sub-document) has been fully handled
+        let doc = self.doc.inner();
+        if !is_leave && doc.hover_state() != prev_hover {
+            doc.update_cursor();
         }
     }
 
@@ -435,7 +436,10 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             // pointerdown to keep focus (Polyvox's KitButton) lost all touch
             // clicks on Android. A mouse never pans, so desktop was unaffected.
             let mut doc = self.doc.inner_mut();
-            doc.mousedown_position = taffy::Point { x: down.page_x(), y: down.page_y() };
+            doc.mousedown_position = taffy::Point {
+                x: down.page_x(),
+                y: down.page_y(),
+            };
             doc.drag_mode = DragMode::None;
         }
         self.process_queue();

@@ -1,7 +1,9 @@
 //! All integration tests are compiled into this single test binary because linking
 //! one binary per file dominates build time. New test files must be added here.
 
+mod accessibility_description;
 mod accessibility_hidden;
+mod accessibility_label;
 mod accessibility_roles;
 mod animations;
 mod anonymous_block_cache_invalidation;
@@ -12,6 +14,7 @@ mod autofocus_attribute;
 mod background_size;
 mod br_trailing_line;
 mod button_alignment;
+mod checked_attribute;
 mod comment_layout;
 mod custom_widget_layout;
 mod custom_widget_redraw;
@@ -21,9 +24,12 @@ mod device_coalescing;
 mod dir_attribute;
 mod display_contents;
 mod flex_grid_order;
+mod focus_redraw;
+mod focus_within;
 mod focusability_updates;
 mod fragment_navigation;
 mod harness_smoke;
+mod hit_test_dropped_nodes;
 mod hover_dom_ancestors;
 mod incremental_oracle;
 mod inline_bfc_padding;
@@ -45,18 +51,19 @@ mod paint_order;
 mod paint_tree_bench;
 mod paint_tree_incremental;
 mod pointer_events;
+mod pointer_leave;
 mod pre_overflow_scroll;
 mod pseudo_element_update;
 mod rem_after_viewport_change;
 mod render_blocking_stylesheet;
 mod resize_restyle;
 mod rotate_z_axis;
+mod scoped_query_selector;
 mod scroll_clamp;
 mod scroll_under_transform;
-mod selection_buttons;
-mod scoped_query_selector;
 mod scrollbar_drag;
 mod scrollbars;
+mod selection_buttons;
 mod stale_dirty_descendants;
 mod stale_interaction_state;
 mod stale_node_mapping;
@@ -70,6 +77,7 @@ mod touch_action;
 mod touch_events;
 mod transform_2d_subset;
 mod transform_viewport_scale;
+mod ua_stylesheet_order;
 mod whitespace_modes;
 
 #[test]

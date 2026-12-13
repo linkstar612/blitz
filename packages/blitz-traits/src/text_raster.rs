@@ -88,7 +88,10 @@ impl TextRaster {
     pub fn get() -> TextRaster {
         static RASTER: OnceLock<TextRaster> = OnceLock::new();
         *RASTER.get_or_init(|| {
-            let r = TextRaster::resolve(STEM_DARKEN_ENABLED, std::env::var(STEM_DARKEN_ENV).ok().as_deref());
+            let r = TextRaster::resolve(
+                STEM_DARKEN_ENABLED,
+                std::env::var(STEM_DARKEN_ENV).ok().as_deref(),
+            );
             TextRaster {
                 snap_run_origin: r.snap_run_origin
                     && snap_run_origin_from_env(std::env::var(SNAP_RUN_ORIGIN_ENV).ok().as_deref()),
@@ -167,11 +170,26 @@ mod tests {
     #[test]
     fn env_override_applies_inside_range_only() {
         assert_eq!(TextRaster::resolve(true, Some(" 0.3 ")).stem_darken_x, 0.3);
-        assert_eq!(TextRaster::resolve(true, Some("1.5")).stem_darken_x, STEM_DARKEN_DEFAULT_PX);
-        assert_eq!(TextRaster::resolve(true, Some("-0.1")).stem_darken_x, STEM_DARKEN_DEFAULT_PX);
-        assert_eq!(TextRaster::resolve(true, Some("NaN")).stem_darken_x, STEM_DARKEN_DEFAULT_PX);
-        assert_eq!(TextRaster::resolve(true, Some("bold")).stem_darken_x, STEM_DARKEN_DEFAULT_PX);
-        assert_eq!(TextRaster::resolve(false, Some("0.3")).stem_darken(), (0.0, 0.0));
+        assert_eq!(
+            TextRaster::resolve(true, Some("1.5")).stem_darken_x,
+            STEM_DARKEN_DEFAULT_PX
+        );
+        assert_eq!(
+            TextRaster::resolve(true, Some("-0.1")).stem_darken_x,
+            STEM_DARKEN_DEFAULT_PX
+        );
+        assert_eq!(
+            TextRaster::resolve(true, Some("NaN")).stem_darken_x,
+            STEM_DARKEN_DEFAULT_PX
+        );
+        assert_eq!(
+            TextRaster::resolve(true, Some("bold")).stem_darken_x,
+            STEM_DARKEN_DEFAULT_PX
+        );
+        assert_eq!(
+            TextRaster::resolve(false, Some("0.3")).stem_darken(),
+            (0.0, 0.0)
+        );
     }
 
     /// Mirrors glifo 0.2's placement: the glyph's device x is the run
@@ -212,7 +230,10 @@ mod tests {
         assert_eq!(r.run_origin_dx([-1.0, 0.0, 0.0, 1.0], 10.3), 0.0);
         let off = TextRaster { hint: false, ..r };
         assert_eq!(off.run_origin_dx([1.0, 0.0, 0.0, 1.0], 10.3), 0.0);
-        let off = TextRaster { snap_run_origin: false, ..r };
+        let off = TextRaster {
+            snap_run_origin: false,
+            ..r
+        };
         assert_eq!(off.run_origin_dx([1.0, 0.0, 0.0, 1.0], 10.3), 0.0);
     }
 }

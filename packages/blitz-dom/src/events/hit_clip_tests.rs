@@ -48,14 +48,28 @@ fn hit(doc: &BaseDocument, x: f32, y: f32) -> Option<NodeId> {
 #[test]
 fn a_scrolled_list_leaves_the_toolbar_above_it_alone() {
     let (mut doc, toolbar, list, rows) = make_doc();
-    assert_eq!(hit(&doc, 150.0, 20.0), Some(toolbar), "unscrolled, the toolbar is hit");
+    assert_eq!(
+        hit(&doc, 150.0, 20.0),
+        Some(toolbar),
+        "unscrolled, the toolbar is hit"
+    );
     doc.scroll_node_by(list, 0.0, -200.0, |_| {});
     doc.resolve(0.0);
-    assert!(doc.get_node(list).unwrap().scroll_offset().y > 0.0, "the list scrolled");
-    assert_eq!(hit(&doc, 150.0, 20.0), Some(toolbar), "a press on the toolbar reaches the toolbar");
+    assert!(
+        doc.get_node(list).unwrap().scroll_offset().y > 0.0,
+        "the list scrolled"
+    );
+    assert_eq!(
+        hit(&doc, 150.0, 20.0),
+        Some(toolbar),
+        "a press on the toolbar reaches the toolbar"
+    );
     // Inside the list the rows still take presses, scrolled.
     let inside = hit(&doc, 150.0, 60.0).expect("a row");
-    assert!(rows.contains(&inside), "the list's top row takes a press inside the list");
+    assert!(
+        rows.contains(&inside),
+        "the list's top row takes a press inside the list"
+    );
 }
 
 #[test]
@@ -65,5 +79,8 @@ fn a_scrolled_list_takes_no_press_below_its_box() {
     doc.resolve(0.0);
     // Below the list's 140 px bottom there is nothing but the body.
     let below = hit(&doc, 150.0, 200.0);
-    assert!(below.is_none_or(|id| !rows.contains(&id)), "a row below the list took a press");
+    assert!(
+        below.is_none_or(|id| !rows.contains(&id)),
+        "a row below the list took a press"
+    );
 }

@@ -71,7 +71,13 @@ fn build(case: &Case) -> Built {
             format!("<div id='r{i}' style='height:{ROW_H}px; background:rgb({r},{g},{b})'></div>")
         })
         .collect();
-    let scale = |s: f64| if s == 1.0 { String::new() } else { format!("transform:scale({s});") };
+    let scale = |s: f64| {
+        if s == 1.0 {
+            String::new()
+        } else {
+            format!("transform:scale({s});")
+        }
+    };
     // The transcript's shape: an absolutely placed, z-indexed, overflow
     // clipping layer that zooms from its top-left, and inside it an absolute,
     // z-indexed scroll container (hoisted to the layer's stacking context).
@@ -110,8 +116,11 @@ fn build(case: &Case) -> Built {
 
 fn render(doc: &mut HtmlDocument, display: f64) -> (Vec<u8>, usize) {
     let (w, h) = ((VIEW_W * display) as u32, (VIEW_H * display) as u32);
-    let buffer =
-        render_to_buffer::<VelloCpuImageRenderer, _>(|scene| paint_scene(scene, doc, display, w, h, 0, 0), w, h);
+    let buffer = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| paint_scene(scene, doc, display, w, h, 0, 0),
+        w,
+        h,
+    );
     (buffer, w as usize)
 }
 
@@ -128,7 +137,11 @@ struct Reading {
 /// (no anti-aliased edges), and returns every reading plus the scroll the
 /// document settled on.
 fn readings(case: &Case) -> (Vec<Reading>, f64) {
-    let Built { mut doc, list, rows } = build(case);
+    let Built {
+        mut doc,
+        list,
+        rows,
+    } = build(case);
     let scroll = doc.get_node(list).unwrap().scroll_offset().y;
     let (buffer, stride) = render(&mut doc, case.display);
     let total = case.ancestor * case.own;
@@ -146,8 +159,15 @@ fn readings(case: &Case) -> (Vec<Reading>, f64) {
             let (px, py) = ((x * case.display) as usize, (y * case.display) as usize);
             let i = (py * stride + px) * 4;
             let painted = row_of_color([buffer[i], buffer[i + 1], buffer[i + 2]]);
-            let hit = doc.hit(x as f32, y as f32).and_then(|h| rows.iter().position(|&r| r == h.node_id));
-            out.push(Reading { y, expected, painted, hit });
+            let hit = doc
+                .hit(x as f32, y as f32)
+                .and_then(|h| rows.iter().position(|&r| r == h.node_id));
+            out.push(Reading {
+                y,
+                expected,
+                painted,
+                hit,
+            });
         }
         y += 2.0;
     }
@@ -157,7 +177,11 @@ fn readings(case: &Case) -> (Vec<Reading>, f64) {
 /// Every sampled point paints and hits the row the geometry puts there.
 fn assert_rows_line_up(name: &str, case: Case) {
     let (readings, scroll) = readings(&case);
-    assert!(readings.len() > 20, "{name}: too few samples ({})", readings.len());
+    assert!(
+        readings.len() > 20,
+        "{name}: too few samples ({})",
+        readings.len()
+    );
     let wrong: Vec<&Reading> = readings
         .iter()
         .filter(|r| r.painted != Some(r.expected) || r.hit != Some(r.expected))
@@ -173,29 +197,82 @@ fn assert_rows_line_up(name: &str, case: Case) {
 
 #[test]
 fn a_list_scrolled_inside_a_scaled_layer_paints_rows_where_they_hit() {
-    assert_rows_line_up("scaled layer, scrolled", Case { ancestor: 1.15, own: 1.0, display: 1.0, scroll: 300.0 });
+    assert_rows_line_up(
+        "scaled layer, scrolled",
+        Case {
+            ancestor: 1.15,
+            own: 1.0,
+            display: 1.0,
+            scroll: 300.0,
+        },
+    );
 }
 
 #[test]
 fn a_list_scrolled_inside_a_scaled_layer_lines_up_at_display_scale() {
-    assert_rows_line_up("scaled layer, 150% display", Case { ancestor: 1.15, own: 1.0, display: 1.5, scroll: 300.0 });
+    assert_rows_line_up(
+        "scaled layer, 150% display",
+        Case {
+            ancestor: 1.15,
+            own: 1.0,
+            display: 1.5,
+            scroll: 300.0,
+        },
+    );
 }
 
 #[test]
 fn a_scaled_list_scrolls_its_content_inside_its_own_transform() {
-    assert_rows_line_up("scaled list, scrolled", Case { ancestor: 1.0, own: 1.5, display: 1.0, scroll: 300.0 });
+    assert_rows_line_up(
+        "scaled list, scrolled",
+        Case {
+            ancestor: 1.0,
+            own: 1.5,
+            display: 1.0,
+            scroll: 300.0,
+        },
+    );
 }
 
 #[test]
 fn an_unscrolled_list_and_an_unscaled_list_already_line_up() {
-    assert_rows_line_up("scaled layer, unscrolled", Case { ancestor: 1.15, own: 1.0, display: 1.0, scroll: 0.0 });
-    assert_rows_line_up("plain layer, scrolled", Case { ancestor: 1.0, own: 1.0, display: 1.0, scroll: 300.0 });
-    assert_rows_line_up("plain layer, 150% display", Case { ancestor: 1.0, own: 1.0, display: 1.5, scroll: 300.0 });
+    assert_rows_line_up(
+        "scaled layer, unscrolled",
+        Case {
+            ancestor: 1.15,
+            own: 1.0,
+            display: 1.0,
+            scroll: 0.0,
+        },
+    );
+    assert_rows_line_up(
+        "plain layer, scrolled",
+        Case {
+            ancestor: 1.0,
+            own: 1.0,
+            display: 1.0,
+            scroll: 300.0,
+        },
+    );
+    assert_rows_line_up(
+        "plain layer, 150% display",
+        Case {
+            ancestor: 1.0,
+            own: 1.0,
+            display: 1.5,
+            scroll: 300.0,
+        },
+    );
 }
 
 #[test]
 fn the_last_row_shows_at_the_end_of_a_list_inside_a_scaled_layer() {
-    let case = Case { ancestor: 1.15, own: 1.0, display: 1.0, scroll: 1.0e6 };
+    let case = Case {
+        ancestor: 1.15,
+        own: 1.0,
+        display: 1.0,
+        scroll: 1.0e6,
+    };
     let (readings, scroll) = readings(&case);
     assert_eq!(scroll, ROWS as f64 * ROW_H - LIST_H, "scrolled to the end");
     let last = readings.last().expect("samples");

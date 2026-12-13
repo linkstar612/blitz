@@ -19,10 +19,13 @@ use keyboard_types::{Code, Key, Location, Modifiers};
 use std::sync::Arc;
 
 fn test_font() -> Vec<u8> {
-    ["C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
-        .iter()
-        .find_map(|p| std::fs::read(p).ok())
-        .expect("a system TrueType font to shape the fixture with")
+    [
+        "C:/Windows/Fonts/segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read(p).ok())
+    .expect("a system TrueType font to shape the fixture with")
 }
 
 fn doc(html: &str) -> HtmlDocument {
@@ -142,7 +145,11 @@ fn ctrl_a_selects_the_field_only(tag: &str) {
     doc.set_focus_to(field);
     doc.handle_ui_event(ctrl_a());
     assert_eq!(field_selection(&doc, field), "secret value", "{tag}");
-    assert_eq!(doc.get_selected_text().unwrap_or_default(), "", "{tag}: the page was selected");
+    assert_eq!(
+        doc.get_selected_text().unwrap_or_default(),
+        "",
+        "{tag}: the page was selected"
+    );
 }
 
 #[test]

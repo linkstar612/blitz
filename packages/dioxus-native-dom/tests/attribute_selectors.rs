@@ -12,7 +12,8 @@ use blitz_traits::shell::{ColorScheme, Viewport};
 use dioxus::prelude::*;
 use dioxus_native_dom::DioxusDocument;
 
-const CSS: &str = "@keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
+const CSS: &str =
+    "@keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
 .glow { animation: pulse 2s infinite; }
 #shell[data-anim=\"0\"] * { animation: none !important; }";
 
@@ -45,8 +46,17 @@ fn built() -> DioxusDocument {
 fn an_attribute_selector_matches_a_dioxus_attribute() {
     let doc = built();
     let inner = doc.inner();
-    assert!(inner.query_selector("[data-anim=\"0\"]").unwrap().is_some(), "dynamic attribute");
-    assert!(inner.query_selector("[data-static=\"1\"]").unwrap().is_some(), "static attribute");
+    assert!(
+        inner.query_selector("[data-anim=\"0\"]").unwrap().is_some(),
+        "dynamic attribute"
+    );
+    assert!(
+        inner
+            .query_selector("[data-static=\"1\"]")
+            .unwrap()
+            .is_some(),
+        "static attribute"
+    );
 }
 
 #[test]

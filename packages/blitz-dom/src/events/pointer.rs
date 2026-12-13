@@ -1,5 +1,6 @@
 use blitz_traits::node_id::NodeId;
 use std::collections::VecDeque;
+use stylo_taffy::CopyStyleGetters;
 
 use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -719,7 +720,10 @@ pub(crate) fn handle_pointerup<F: FnMut(DomEvent)>(
 
     // Dispatch a click event
     if do_click && event.button == MouseEventButton::Main {
-        dispatch_event(DomEvent::new(click_target, DomEventData::Click(event.clone())));
+        dispatch_event(DomEvent::new(
+            click_target,
+            DomEventData::Click(event.clone()),
+        ));
     }
 
     // Dispatch a context menu event

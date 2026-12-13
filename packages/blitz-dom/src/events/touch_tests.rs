@@ -351,7 +351,12 @@ fn row_indexes(rows: &[NodeId], ids: &[NodeId]) -> Vec<usize> {
 /// Drags F1 from `(50, y0)` to `(50, y1)` in six moves, one layout pass after
 /// each (the pass is where hover used to move silently), and returns the rows
 /// that got `pointerenter` and `pointerleave` over the whole gesture.
-fn drag_rows(doc: &mut BaseDocument, rows: &[NodeId], y0: f32, y1: f32) -> (Vec<usize>, Vec<usize>) {
+fn drag_rows(
+    doc: &mut BaseDocument,
+    rows: &[NodeId],
+    y0: f32,
+    y1: f32,
+) -> (Vec<usize>, Vec<usize>) {
     let (mut clicks, mut t) = (Vec::new(), Touch::new());
     ENTERS.with(|l| l.borrow_mut().clear());
     LEAVES.with(|l| l.borrow_mut().clear());
@@ -411,6 +416,9 @@ fn mouse_hover_still_follows_the_pointer() {
     move_to(&mut doc, &mut clicks, &t, mouse, 50.0, 50.0, 0.0);
     move_to(&mut doc, &mut clicks, &t, mouse, 50.0, 90.0, 0.0);
     assert_eq!(doc.get_hover_node_id(), Some(rows[2]));
-    assert_eq!(ENTERS.with(|l| row_indexes(&rows, &l.borrow())), vec![0, 1, 2]);
+    assert_eq!(
+        ENTERS.with(|l| row_indexes(&rows, &l.borrow())),
+        vec![0, 1, 2]
+    );
     assert_eq!(LEAVES.with(|l| row_indexes(&rows, &l.borrow())), vec![0, 1]);
 }

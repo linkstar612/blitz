@@ -3,7 +3,7 @@ use blitz_traits::{
     node_id::NodeId,
     shell::ShellProvider,
 };
-use keyboard_types::{Key, Modifiers};
+use keyboard_types::{Key, Modifiers, NamedKey};
 use parley::{ContentWidths, FontContext, LayoutContext};
 
 use crate::util::ACTION_MOD;
@@ -339,7 +339,7 @@ impl TextInputData {
                 }
                 return Some(GeneratedTextInputEvent::Select);
             }
-            Key::ArrowLeft => {
+            Key::Named(NamedKey::ArrowLeft) => {
                 if action_mod {
                     if shift {
                         driver.select_word_left()
@@ -353,7 +353,7 @@ impl TextInputData {
                 }
                 return Some(GeneratedTextInputEvent::Select);
             }
-            Key::ArrowRight => {
+            Key::Named(NamedKey::ArrowRight) => {
                 if action_mod {
                     if !word_right_windows(&mut driver, shift) {
                         if shift {
@@ -369,7 +369,7 @@ impl TextInputData {
                 }
                 return Some(GeneratedTextInputEvent::Select);
             }
-            Key::ArrowUp => {
+            Key::Named(NamedKey::ArrowUp) => {
                 if shift {
                     driver.select_up()
                 } else {
@@ -377,7 +377,7 @@ impl TextInputData {
                 }
                 return Some(GeneratedTextInputEvent::Select);
             }
-            Key::ArrowDown => {
+            Key::Named(NamedKey::ArrowDown) => {
                 if shift {
                     driver.select_down()
                 } else {
@@ -385,7 +385,7 @@ impl TextInputData {
                 }
                 return Some(GeneratedTextInputEvent::Select);
             }
-            Key::Home => {
+            Key::Named(NamedKey::Home) => {
                 if action_mod {
                     if shift {
                         driver.select_to_text_start()
@@ -399,7 +399,7 @@ impl TextInputData {
                 }
                 return Some(GeneratedTextInputEvent::Select);
             }
-            Key::End => {
+            Key::Named(NamedKey::End) => {
                 if action_mod {
                     if shift {
                         driver.select_to_text_end()
@@ -413,7 +413,7 @@ impl TextInputData {
                 }
                 return Some(GeneratedTextInputEvent::Select);
             }
-            Key::Delete => {
+            Key::Named(NamedKey::Delete) => {
                 if action_mod {
                     driver.delete_word()
                 } else {
@@ -424,7 +424,7 @@ impl TextInputData {
 
             // On macOS this is handled by the apple standard keybindings
             #[cfg(not(target_os = "macos"))]
-            Key::Backspace => {
+            Key::Named(NamedKey::Backspace) => {
                 if action_mod {
                     driver.backdelete_word()
                 } else {
@@ -441,7 +441,7 @@ impl TextInputData {
                     return Some(GeneratedTextInputEvent::Submit);
                 }
             }
-            Key::Enter => {
+            Key::Named(NamedKey::Enter) => {
                 if is_multiline {
                     driver.insert_or_replace_selection("\n");
                     return Some(GeneratedTextInputEvent::Input);
@@ -450,7 +450,7 @@ impl TextInputData {
                 }
             }
             Key::Character(s)
-                if !mods.contains(Modifiers::CONTROL) && !mods.contains(Modifiers::SUPER) =>
+                if !mods.contains(Modifiers::CONTROL) && !mods.contains(Modifiers::META) =>
             {
                 blitz_traits::text_demand::demand(&s);
                 driver.insert_or_replace_selection(&s);
@@ -465,7 +465,11 @@ impl TextInputData {
             Key::Unidentified
                 if !mods.contains(Modifiers::CONTROL) && !mods.contains(Modifiers::SUPER) =>
             {
-                if let Some(s) = event.text.as_deref().filter(|s| !s.chars().any(char::is_control)) {
+                if let Some(s) = event
+                    .text
+                    .as_deref()
+                    .filter(|s| !s.chars().any(char::is_control))
+                {
                     blitz_traits::text_demand::demand(s);
                     driver.insert_or_replace_selection(s);
                     return Some(GeneratedTextInputEvent::Input);

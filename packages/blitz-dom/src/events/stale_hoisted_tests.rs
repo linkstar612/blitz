@@ -28,7 +28,9 @@ fn a_hit_test_after_dropping_a_hoisted_child_does_not_panic() {
     let page = mutator.create_element(qual_name!("div"), vec![style("width:300px;height:200px")]);
     let raised = mutator.create_element(
         qual_name!("div"),
-        vec![style("position:relative;z-index:2;width:100px;height:100px")],
+        vec![style(
+            "position:relative;z-index:2;width:100px;height:100px",
+        )],
     );
     mutator.append_children(page, &[raised]);
     mutator.append_children(body, &[page]);

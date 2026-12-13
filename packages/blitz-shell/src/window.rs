@@ -1,9 +1,9 @@
 use crate::BlitzShellProvider;
 use crate::convert_events::{
     button_source_to_blitz, button_to_mouse_event_button, color_scheme_to_theme,
-    pointer_kind_to_blitz, pointer_source_to_blitz,
-    pointer_source_to_blitz_details, theme_to_color_scheme, winit_ime_to_blitz,
-    winit_key_event_to_blitz, winit_modifiers_to_kbt_modifiers,
+    pointer_kind_to_blitz, pointer_source_to_blitz, pointer_source_to_blitz_details,
+    theme_to_color_scheme, winit_ime_to_blitz, winit_key_event_to_blitz,
+    winit_modifiers_to_kbt_modifiers,
 };
 use crate::event::{BlitzShellEvent, BlitzShellProxy, create_waker};
 use anyrender::WindowRenderer;
@@ -132,7 +132,9 @@ pub(crate) fn refresh_period(millihertz: u32) -> Option<std::time::Duration> {
     if !(20_000..=1_000_000).contains(&millihertz) {
         return None;
     }
-    Some(std::time::Duration::from_secs_f64(1000.0 / f64::from(millihertz)))
+    Some(std::time::Duration::from_secs_f64(
+        1000.0 / f64::from(millihertz),
+    ))
 }
 
 /// When an animating window's next frame should be asked for: `None` for now
@@ -785,7 +787,10 @@ impl<Rend: WindowRenderer> View<Rend> {
                 frame_trace::end(Phase::Paint, trace);
             });
             if painted {
-                frame_trace::count(frame_trace::Count::PaintedArea, u64::from(width) * u64::from(height));
+                frame_trace::count(
+                    frame_trace::Count::PaintedArea,
+                    u64::from(width) * u64::from(height),
+                );
             }
         }
 
@@ -1205,27 +1210,24 @@ impl<Rend: WindowRenderer> View<Rend> {
                     };
 
                     self.dispatch_ui_event(UiEvent::PointerCancel(event));
-                    self.request_redraw();
-                } else if id == BlitzPointerId::Mouse {
-                    // polyvox R-OJL.2: a mouse leaving the window ends hover,
-                    // as it does in a browser. Blitz only re-resolved hover on
-                    // a move, so the last hovered element kept `:hover` and
-                    // never saw `mouseleave` until the pointer came back.
-                    let position = position.unwrap_or(self.pointer_pos);
-                    let event = BlitzPointerEvent {
-                        id,
-                        is_primary: primary,
-                        coords: self.pointer_coords(position),
-                        button: Default::default(),
-                        buttons: self.buttons,
-                        mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
-                        details: PointerDetails::default(),
-                        element: Default::default(),
-                        active_pointers: Arc::clone(&self.active_events),
-                    };
-                    self.dispatch_ui_event(UiEvent::PointerLeave(event));
-                    self.request_redraw();
                 }
+
+                // The pointer left the window: end hover
+                let position = position.unwrap_or(self.pointer_pos);
+                let event = BlitzPointerEvent {
+                    id,
+                    is_primary: primary,
+                    coords: self.pointer_coords(position),
+                    button: Default::default(),
+                    buttons: self.buttons,
+                    mods: winit_modifiers_to_kbt_modifiers(self.keyboard_modifiers.state()),
+                    details: PointerDetails::default(),
+                    element: Default::default(),
+                    active_pointers: Arc::clone(&self.active_events),
+                };
+
+                self.dispatch_ui_event(UiEvent::PointerLeave(event));
+                self.request_redraw();
             }
             WindowEvent::PointerMoved { position, source, primary, .. } => {
                 self.pointer_pos = position;

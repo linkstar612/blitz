@@ -1,4 +1,5 @@
 use anyrender::PaintScene;
+use blitz_dom::CopyStyleGetters;
 use blitz_dom::{BaseDocument, NodeId, node::TextBrush, util::ToColorColor};
 use kurbo::{Affine, BezPath, Cap, Circle, Rect, Stroke};
 use parley::{Affinity, Cursor, Layout, Line, PositionedLayoutItem, Selection};
@@ -42,7 +43,12 @@ pub(crate) fn dom_text_raster() -> TextRaster {
 /// device columns. One function computes the shift so the glyphs, their
 /// decoration lines, the inline backgrounds behind them, the selection
 /// highlight and the caret all move by the same amount.
-pub(crate) fn run_snap_dx(raster: &TextRaster, transform: Affine, run_x: f64, baseline: f64) -> f64 {
+pub(crate) fn run_snap_dx(
+    raster: &TextRaster,
+    transform: Affine,
+    run_x: f64,
+    baseline: f64,
+) -> f64 {
     let c = transform.as_coeffs();
     let origin = transform * kurbo::Point::new(run_x, baseline);
     raster.run_origin_dx([c[0], c[1], c[2], c[3]], origin.x)
@@ -446,7 +452,7 @@ fn draw_decoration_line(
     let butt_stroke = Stroke::new(size).with_caps(Cap::Butt);
 
     match deco_style {
-        TextDecorationStyle::MozNone => {
+        TextDecorationStyle::None => {
             // no line. Equivalent to `text-decoration-line: none`
         }
         // `solid`
@@ -836,7 +842,11 @@ pub(crate) fn stroke_text<'a>(
                 };
                 let run_node_id = style.brush.id;
                 // The decoration follows the snapped glyphs.
-                let snap = if dx == 0.0 { 0.0 } else { dx / layout_per_device };
+                let snap = if dx == 0.0 {
+                    0.0
+                } else {
+                    dx / layout_per_device
+                };
                 let run_x0 = glyph_run.offset() as f64 + snap;
                 let run_x1 = run_x0 + glyph_run.advance() as f64;
 
@@ -925,19 +935,33 @@ mod tests {
     /// in a box so the line starts at a fraction. `None` when the machine has
     /// no Segoe UI or DejaVu Sans to shape with.
     fn layout() -> Option<Layout<TextBrush>> {
-        let font = ["C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
-            .iter()
-            .find_map(|p| std::fs::read(p).ok())?;
+        let font = [
+            "C:/Windows/Fonts/segoeui.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok())?;
         let mut fcx = FontContext::new();
-        let families = fcx.collection.register_fonts(Blob::new(Arc::new(font)), None);
+        let families = fcx
+            .collection
+            .register_fonts(Blob::new(Arc::new(font)), None);
         let family = fcx.collection.family_name(families.first()?.0)?.to_owned();
         let mut lcx = LayoutContext::<TextBrush>::new();
         let mut b = lcx.ranged_builder(&mut fcx, TEXT, 1.0, true);
-        b.push_default(StyleProperty::FontFamily(parley::style::FontFamily::Source(family.into())));
+        b.push_default(StyleProperty::FontFamily(
+            parley::style::FontFamily::Source(family.into()),
+        ));
         b.push_default(StyleProperty::FontSize(13.0));
-        b.push_default(StyleProperty::Brush(TextBrush { id: NodeId::from_u64(1) }));
+        b.push_default(StyleProperty::Brush(TextBrush {
+            id: NodeId::from_u64(1),
+        }));
         b.push(StyleProperty::FontSize(11.0), 23..TEXT.len());
-        b.push(StyleProperty::Brush(TextBrush { id: NodeId::from_u64(2) }), 23..TEXT.len());
+        b.push(
+            StyleProperty::Brush(TextBrush {
+                id: NodeId::from_u64(2),
+            }),
+            23..TEXT.len(),
+        );
         let mut layout = b.build(TEXT);
         layout.break_all_lines(Some(301.3));
         layout.align(Alignment::Center, AlignmentOptions::default());
@@ -988,8 +1012,15 @@ mod tests {
         };
         let raster = TextRaster::resolve(true, None);
         let runs = runs(&layout);
-        assert!(runs.len() >= 2, "the readout must be its own run: {}", runs.len());
-        assert!(runs[0].0.fract() != 0.0, "the centered line must start at a fraction");
+        assert!(
+            runs.len() >= 2,
+            "the readout must be its own run: {}",
+            runs.len()
+        );
+        assert!(
+            runs[0].0.fract() != 0.0,
+            "the centered line must start at a fraction"
+        );
         for t in transforms() {
             for (x0, _, baseline, glyphs) in &runs {
                 let dx = run_snap_dx(&raster, t, *x0, *baseline);
@@ -999,7 +1030,11 @@ mod tests {
                 // of the column the origin rounds to.
                 assert_eq!(glyphs[0] as f64, *x0);
                 let (col, bucket) = glifo_column_and_bucket(snapped, glyphs[0]);
-                assert_eq!((col, bucket), (device.round(), 0), "transform {t:?} run at {x0}");
+                assert_eq!(
+                    (col, bucket),
+                    (device.round(), 0),
+                    "transform {t:?} run at {x0}"
+                );
                 // The rest of the run moves rigidly: advances are untouched.
                 for g in glyphs {
                     let before = (t * kurbo::Point::new(*g as f64, 0.0)).x;
@@ -1015,11 +1050,15 @@ mod tests {
         let Some(layout) = layout() else { return };
         let runs = runs(&layout);
         let hinted = TextRaster::resolve(true, None);
-        let unhinted = TextRaster { hint: false, ..hinted };
+        let unhinted = TextRaster {
+            hint: false,
+            ..hinted
+        };
         for (x0, _, baseline, _) in &runs {
             let rot = Affine::translate((40.37, 20.6)) * Affine::rotate(0.3);
             assert_eq!(run_snap_dx(&hinted, rot, *x0, *baseline), 0.0);
-            let vert = Affine::translate((40.37, 20.6)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+            let vert =
+                Affine::translate((40.37, 20.6)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
             assert_eq!(run_snap_dx(&hinted, vert, *x0, *baseline), 0.0);
             let t = Affine::translate((40.37, 20.6));
             assert_eq!(run_snap_dx(&unhinted, t, *x0, *baseline), 0.0);

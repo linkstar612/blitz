@@ -91,4 +91,3 @@ fn an_offset_still_in_range_is_left_alone() {
     doc.resolve(0.0);
     assert_eq!(doc.get_node(scroller).unwrap().scroll_offset().y, 350.0);
 }
-

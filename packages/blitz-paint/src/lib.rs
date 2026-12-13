@@ -148,7 +148,13 @@ fn build_custom_widget_scenes(
             // The host element's own offset is not known here, so a widget in a
             // sub-document is told the remainder of its in-document origin only.
             // Its draw is still snapped to a whole pixel (see `CustomWidgetPaint`).
-            build_custom_widget_scenes(custom_widget_scenes, &mut inner, render_ctx, scale, (0.0, 0.0));
+            build_custom_widget_scenes(
+                custom_widget_scenes,
+                &mut inner,
+                render_ctx,
+                scale,
+                (0.0, 0.0),
+            );
         }
     }
 }
@@ -196,8 +202,14 @@ fn process_custom_widget_node(
     );
 
     let node = doc.get_node_mut(node_id)?;
-    let width = widget_texture_extent(f64::from(node.final_layout().size.width) * scale, fraction.0);
-    let height = widget_texture_extent(f64::from(node.final_layout().size.height) * scale, fraction.1);
+    let width = widget_texture_extent(
+        f64::from(node.final_layout().size.width) * scale,
+        fraction.0,
+    );
+    let height = widget_texture_extent(
+        f64::from(node.final_layout().size.height) * scale,
+        fraction.1,
+    );
 
     if width == 0 || height == 0 {
         return None;

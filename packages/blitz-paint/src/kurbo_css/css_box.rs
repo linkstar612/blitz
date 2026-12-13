@@ -790,7 +790,10 @@ mod tests {
             },
         );
         let path = b.border_edge_shape(Edge::Left);
-        assert!(!path.elements().is_empty(), "the left edge produced no path");
+        assert!(
+            !path.elements().is_empty(),
+            "the left edge produced no path"
+        );
         assert!(
             path.elements().iter().all(|el| match *el {
                 PathEl::MoveTo(p) | PathEl::LineTo(p) => p.is_finite(),

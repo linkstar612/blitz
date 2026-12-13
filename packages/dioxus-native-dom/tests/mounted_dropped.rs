@@ -135,14 +135,21 @@ fn a_mounted_element_dropped_in_its_own_batch_does_not_panic() {
     doc.inner_mut().resolve(0.0);
 
     let stage = doc.vdom.in_runtime(|| *STAGE.peek());
-    assert_eq!(stage, 3, "the poll did not render all three stages in one batch");
+    assert_eq!(
+        stage, 3,
+        "the poll did not render all three stages in one batch"
+    );
     let inner = doc.inner();
     assert!(
         inner.query_selector(".stage3").ok().flatten().is_some(),
         "the last stage is not drawn"
     );
     assert!(
-        inner.query_selector(".stage0, .stage1, .stage2").ok().flatten().is_none(),
+        inner
+            .query_selector(".stage0, .stage1, .stage2")
+            .ok()
+            .flatten()
+            .is_none(),
         "an earlier stage is still in the document"
     );
     drop(inner);

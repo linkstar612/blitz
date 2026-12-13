@@ -26,13 +26,17 @@ pub(crate) struct ScrollAnchor {
 }
 
 fn has_layout(node: &Node) -> bool {
-    matches!(node.data, NodeData::Element(_) | NodeData::AnonymousBlock(_))
+    matches!(
+        node.data,
+        NodeData::Element(_) | NodeData::AnonymousBlock(_)
+    )
 }
 
 fn is_scroll_container(node: &Node) -> bool {
     use style::values::computed::Overflow;
     node.primary_styles().is_some_and(|style| {
-        let scrolls = |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll | Overflow::Hidden);
+        let scrolls =
+            |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll | Overflow::Hidden);
         scrolls(style.clone_overflow_x()) || scrolls(style.clone_overflow_y())
     })
 }

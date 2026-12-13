@@ -26,10 +26,13 @@ const PAGE: &str = r#"<html><body style="margin:0; font: 16px/20px sans-serif">
 
 /// A TrueType face to shape with, the way blitz-paint's text tests find one.
 fn test_font() -> Vec<u8> {
-    ["C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
-        .iter()
-        .find_map(|p| std::fs::read(p).ok())
-        .expect("a system TrueType font to shape the fixture with")
+    [
+        "C:/Windows/Fonts/segoeui.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    .iter()
+    .find_map(|p| std::fs::read(p).ok())
+    .expect("a system TrueType font to shape the fixture with")
 }
 
 fn doc(html: &str) -> HtmlDocument {
@@ -50,7 +53,12 @@ fn doc(html: &str) -> HtmlDocument {
     doc
 }
 
-fn pointer(x: f32, y: f32, button: MouseEventButton, buttons: MouseEventButtons) -> BlitzPointerEvent {
+fn pointer(
+    x: f32,
+    y: f32,
+    button: MouseEventButton,
+    buttons: MouseEventButtons,
+) -> BlitzPointerEvent {
     BlitzPointerEvent {
         id: BlitzPointerId::Mouse,
         is_primary: true,
@@ -104,12 +112,22 @@ fn select_phrase(doc: &mut HtmlDocument) -> (String, (f32, f32)) {
 fn right_click(doc: &mut HtmlDocument, x: f32, y: f32, jiggle: f32) {
     let sec = MouseEventButton::Secondary;
     let held = MouseEventButtons::from(sec);
-    doc.handle_ui_event(UiEvent::PointerMove(pointer(x, y, sec, MouseEventButtons::None)));
+    doc.handle_ui_event(UiEvent::PointerMove(pointer(
+        x,
+        y,
+        sec,
+        MouseEventButtons::None,
+    )));
     doc.handle_ui_event(UiEvent::PointerDown(pointer(x, y, sec, held)));
     if jiggle != 0.0 {
         doc.handle_ui_event(UiEvent::PointerMove(pointer(x + jiggle, y, sec, held)));
     }
-    doc.handle_ui_event(UiEvent::PointerUp(pointer(x + jiggle, y, sec, MouseEventButtons::None)));
+    doc.handle_ui_event(UiEvent::PointerUp(pointer(
+        x + jiggle,
+        y,
+        sec,
+        MouseEventButtons::None,
+    )));
 }
 
 fn selected(doc: &HtmlDocument) -> String {
@@ -157,8 +175,18 @@ fn a_left_press_inside_the_selection_still_collapses_it() {
     let mut doc = doc(PAGE);
     let (_, inside) = select_phrase(&mut doc);
     let main = MouseEventButton::Main;
-    doc.handle_ui_event(UiEvent::PointerDown(pointer(inside.0, inside.1, main, main.into())));
-    doc.handle_ui_event(UiEvent::PointerUp(pointer(inside.0, inside.1, main, MouseEventButtons::None)));
+    doc.handle_ui_event(UiEvent::PointerDown(pointer(
+        inside.0,
+        inside.1,
+        main,
+        main.into(),
+    )));
+    doc.handle_ui_event(UiEvent::PointerUp(pointer(
+        inside.0,
+        inside.1,
+        main,
+        MouseEventButtons::None,
+    )));
     assert_eq!(selected(&doc), "");
 }
 
@@ -214,5 +242,9 @@ fn ctrl_a_in_a_focused_field_leaves_the_page_selection_alone() {
     let field = doc.query_selector("#f").unwrap().expect("#f");
     doc.set_focus_to(field);
     doc.handle_ui_event(ctrl_a());
-    assert_eq!(selected(&doc), "page", "a focused field's Ctrl+A selected the page");
+    assert_eq!(
+        selected(&doc),
+        "page",
+        "a focused field's Ctrl+A selected the page"
+    );
 }

@@ -2,6 +2,7 @@ use super::{ElementCx, to_image_quality, to_peniko_image};
 use crate::color::{Color, ToColorColor, is_invisible};
 use crate::gradient::to_peniko_gradient;
 use anyrender::PaintScene;
+use blitz_dom::CopyStyleGetters;
 use blitz_dom::NodeId;
 use blitz_dom::node::{ImageData, ImageResourceData, SpecialElementData};
 use kurbo::{self, Affine, BezPath, Point, Rect, Shape, Size, Vec2};
@@ -13,7 +14,6 @@ use style::{
             background_attachment::single_value::computed_value::T as StyloBackgroundAttachment,
             background_clip::single_value::computed_value::T as StyloBackgroundClip,
             background_origin::single_value::computed_value::T as StyloBackgroundOrigin,
-            mask_origin::single_value::computed_value::T as StyloMaskOrigin,
         },
         style_structs::{Background, SVG},
     },
@@ -55,22 +55,13 @@ impl From<StyloBackgroundClip> for BoxModelBox {
     }
 }
 
+// Also covers MaskOrigin as the type is the same
 impl From<StyloBackgroundOrigin> for BoxModelBox {
     fn from(value: StyloBackgroundOrigin) -> Self {
         match value {
             StyloBackgroundOrigin::BorderBox => Self::BorderBox,
             StyloBackgroundOrigin::PaddingBox => Self::PaddingBox,
             StyloBackgroundOrigin::ContentBox => Self::ContentBox,
-        }
-    }
-}
-
-impl From<StyloMaskOrigin> for BoxModelBox {
-    fn from(value: StyloMaskOrigin) -> Self {
-        match value {
-            StyloMaskOrigin::BorderBox => Self::BorderBox,
-            StyloMaskOrigin::PaddingBox => Self::PaddingBox,
-            StyloMaskOrigin::ContentBox => Self::ContentBox,
         }
     }
 }
@@ -384,8 +375,6 @@ impl ElementCx<'_, '_> {
 
     #[cfg(feature = "svg")]
     fn draw_svg_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
-        use kurbo::Affine;
-
         let Some(bg_image) = layer.image_data else {
             return;
         };
@@ -406,8 +395,6 @@ impl ElementCx<'_, '_> {
 
         let frame_w = (origin_rect.width() / self.scale) as f32;
         let frame_h = (origin_rect.height() / self.scale) as f32;
-
-        let svg_size = svg.tree.size();
 
         // Size the SVG per the CSS default sizing algorithm
         // (https://drafts.csswg.org/css-images/#default-sizing). An SVG image
@@ -437,8 +424,11 @@ impl ElementCx<'_, '_> {
             return;
         }
 
-        let x_ratio = (bg_size.width / svg_size.width() as f64) * self.scale;
-        let y_ratio = (bg_size.height / svg_size.height() as f64) * self.scale;
+        let viewport = super::svg_viewport_affine(
+            svg,
+            (bg_size.width * self.scale) as f32,
+            (bg_size.height * self.scale) as f32,
+        );
 
         let bg_pos = compute_layer_position(
             layer,
@@ -451,7 +441,7 @@ impl ElementCx<'_, '_> {
                 origin_rect.x0 + bg_pos.x * self.scale,
                 origin_rect.y0 + bg_pos.y * self.scale,
             ))
-            * Affine::scale_non_uniform(x_ratio, y_ratio);
+            * viewport;
 
         anyrender_svg::render_svg_tree(scene, &svg.tree, transform);
     }

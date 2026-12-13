@@ -100,7 +100,11 @@ pub fn enabled() -> bool {
 /// A clock for one span: `None` (no clock read) while the trace is off.
 #[inline(always)]
 pub fn start() -> Option<Instant> {
-    if enabled() { Some(Instant::now()) } else { None }
+    if enabled() {
+        Some(Instant::now())
+    } else {
+        None
+    }
 }
 
 /// Close a span opened with [`start`]; its time goes to `phase`.

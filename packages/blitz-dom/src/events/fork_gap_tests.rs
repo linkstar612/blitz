@@ -133,11 +133,19 @@ fn aria_names_and_states_reach_the_accessibility_tree() {
     assert_eq!(slider.max_numeric_value(), Some(100.0));
     assert_eq!(slider.value(), Some("40 percent"));
     let disclosure = find(nodes[3]);
-    assert_eq!(disclosure.label(), Some("More"), "title is the name of last resort");
+    assert_eq!(
+        disclosure.label(),
+        Some("More"),
+        "title is the name of last resort"
+    );
     assert_eq!(disclosure.is_expanded(), Some(false));
     assert!(disclosure.is_disabled());
     let checkbox = find(nodes[4]);
-    assert_eq!(checkbox.toggled(), Some(Toggled::True), "a native checkbox reads its checked state");
+    assert_eq!(
+        checkbox.toggled(),
+        Some(Toggled::True),
+        "a native checkbox reads its checked state"
+    );
 }
 
 // (12) scroll anchoring
@@ -222,7 +230,10 @@ fn a_double_click_selects_the_word_and_a_triple_click_the_line() {
     );
     press(&mut doc, x, y);
     // Windows selects a word with its trailing space; either is the word.
-    assert_eq!(doc.get_selected_text().as_deref().map(str::trim), Some("brave"));
+    assert_eq!(
+        doc.get_selected_text().as_deref().map(str::trim),
+        Some("brave")
+    );
     press(&mut doc, x, y);
     assert_eq!(
         doc.get_selected_text().as_deref().map(str::trim_end),
@@ -245,12 +256,20 @@ fn a_press_on_the_track_pages_the_scroller_toward_it() {
         87.5,
         "one press below the thumb pages down 87.5% of the 100 px port"
     );
-    assert_eq!(doc.drag_mode, super::DragMode::ScrollbarTrack, "its release clicks nothing");
+    assert_eq!(
+        doc.drag_mode,
+        super::DragMode::ScrollbarTrack,
+        "its release clicks nothing"
+    );
     doc.drag_mode = super::DragMode::None;
     doc.resolve(0.0);
 
     press(&mut doc, 293.0, 2.0);
-    assert_eq!(doc.get_node(list).unwrap().scroll_offset().y, 0.0, "above the thumb pages up");
+    assert_eq!(
+        doc.get_node(list).unwrap().scroll_offset().y,
+        0.0,
+        "above the thumb pages up"
+    );
 }
 
 #[cfg(feature = "scrollbars")]

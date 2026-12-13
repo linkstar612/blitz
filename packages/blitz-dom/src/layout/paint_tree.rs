@@ -11,6 +11,7 @@
 use blitz_traits::node_id::NodeId;
 use std::cell::Cell;
 use std::ops::Range;
+use stylo_taffy::CopyStyleGetters;
 use thin_vec::ThinVec;
 
 use crate::layout::damage::ALL_DAMAGE;
@@ -148,10 +149,6 @@ impl StackingContext {
             return cached;
         }
 
-        // Children whose node was dropped since the last layout (a page swap,
-        // polyvox R-OQP.1) are skipped. Indexing them panicked with "invalid
-        // SlotMap key used" when a hit test ran between the drop and the next
-        // layout (polyvox R-OQR.1).
         let child_rect = |child: &HoistedPaintChild| -> Option<Rect<f32>> {
             let node = tree.get(child.node_id)?;
             let position = child.position(tree, sc_root_id);
@@ -188,7 +185,7 @@ impl StackingContext {
             });
         }
         let area = area.unwrap_or(Rect::ZERO);
-        // Do not memoise a box built from a stale child list: the next layout
+        // Do not memoize a box built from a stale child list: the next layout
         // rebuilds the list without bumping past this generation's stamp.
         if !stale {
             self.hoisted_content_bbox.set((generation, area));
