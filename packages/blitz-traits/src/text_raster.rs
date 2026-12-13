@@ -138,7 +138,10 @@ impl TextRaster {
         if !(self.snap_run_origin && self.hint) {
             return 0.0;
         }
-        if b != 0.0 || c != 0.0 || !(a > 0.0) || !(d > 0.0) || !device_x.is_finite() {
+        // A NaN scale must also bail, so "not greater than zero" is spelled
+        // with partial_cmp (clippy::neg_cmp_op_on_partial_ord).
+        let positive = |v: f64| v.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater);
+        if b != 0.0 || c != 0.0 || !positive(a) || !positive(d) || !device_x.is_finite() {
             return 0.0;
         }
         (device_x.round() + SNAP_BIAS_PX) - device_x
