@@ -1,7 +1,8 @@
 //! polyvox R-OIP.3: the run-origin snap helpers DOM text paint shares with
 //! the selection and caret geometry. Carried from the pre-split `text.rs`;
-//! their use inside `stroke_text` and `draw_inline_backgrounds` is still to be
-//! ported onto upstream's `text/parley.rs` (f2edbda17).
+//! `text/parley.rs` applies them in `stroke_text` (glyphs, shadows and
+//! decorations), `draw_inline_backgrounds` and `draw_text_selection`, and
+//! `render.rs` in the text input's selection and caret.
 
 use blitz_dom::node::TextBrush;
 use blitz_traits::text_raster::{STEM_DARKEN_ENABLED, TextRaster};
@@ -144,3 +145,186 @@ impl RunSnaps {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    //! polyvox R-OIP.3: the run-origin snap on a real parley layout. The glyph
+    //! arithmetic below is glifo 0.2's (`DrawProps::positioned_transform`, then
+    //! `render_outline_glyph_from_atlas` floors the device x and
+    //! `quantize_subpixel` buckets the remainder), so "bucket 0 of the rounded
+    //! column" is what the rasterizer will actually do with the run's first
+    //! glyph, not an approximation of it.
+    use super::*;
+    use blitz_dom::NodeId;
+    use parley::fontique::Blob;
+    use parley::{Alignment, AlignmentOptions, FontContext, LayoutContext, StyleProperty};
+    use std::sync::Arc;
+
+    const TEXT: &str = "Minimum time on screen 1.0s";
+
+    /// A layout with two runs (the "1.0s" readout at another size), centered
+    /// in a box so the line starts at a fraction. `None` when the machine has
+    /// no Segoe UI or DejaVu Sans to shape with.
+    fn layout() -> Option<Layout<TextBrush>> {
+        let font = [
+            "C:/Windows/Fonts/segoeui.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok())?;
+        let mut fcx = FontContext::new();
+        let families = fcx
+            .collection
+            .register_fonts(Blob::new(Arc::new(font)), None);
+        let family = fcx.collection.family_name(families.first()?.0)?.to_owned();
+        let mut lcx = LayoutContext::<TextBrush>::new();
+        let mut b = lcx.ranged_builder(&mut fcx, TEXT, 1.0, true);
+        b.push_default(StyleProperty::FontFamily(parley::FontFamily::from(
+            family.as_str(),
+        )));
+        b.push_default(StyleProperty::FontSize(13.0));
+        b.push_default(StyleProperty::Brush(TextBrush {
+            id: NodeId::from_u64(1),
+        }));
+        b.push(StyleProperty::FontSize(11.0), 23..TEXT.len());
+        b.push(
+            StyleProperty::Brush(TextBrush {
+                id: NodeId::from_u64(2),
+            }),
+            23..TEXT.len(),
+        );
+        let mut layout = b.build(TEXT);
+        layout.break_all_lines(Some(301.3));
+        layout.align(Alignment::Center, AlignmentOptions::default());
+        Some(layout)
+    }
+
+    fn runs(layout: &Layout<TextBrush>) -> Vec<(f64, f64, f64, Vec<f32>)> {
+        layout
+            .lines()
+            .flat_map(|line| {
+                line.items()
+                    .filter_map(|item| match item {
+                        PositionedLayoutItem::GlyphRun(r) => Some((
+                            r.offset() as f64,
+                            (r.offset() + r.advance()) as f64,
+                            r.baseline() as f64,
+                            r.positioned_glyphs().map(|g| g.x).collect(),
+                        )),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn glifo_column_and_bucket(t: Affine, glyph_x: f32) -> (f64, u8) {
+        let c = t.as_coeffs();
+        let tx = c[4] + c[0] * glyph_x as f64;
+        let frac = tx.fract();
+        let frac = if frac < 0.0 { frac + 1.0 } else { frac };
+        (tx.floor(), ((frac as f32 * 4.0).round() as u8).min(3))
+    }
+
+    fn transforms() -> Vec<Affine> {
+        vec![
+            Affine::translate((40.37, 20.6)),
+            Affine::translate((40.875, 20.6)),
+            Affine::translate((7.0, 3.0)) * Affine::scale(1.25) * Affine::translate((31.3, 9.9)),
+            Affine::translate((12.6, 0.0)) * Affine::scale(1.5),
+        ]
+    }
+
+    #[test]
+    fn every_run_origin_lands_on_a_whole_device_column() {
+        let Some(layout) = layout() else {
+            assert!(!cfg!(windows), "Segoe UI must be present on Windows");
+            return;
+        };
+        let raster = TextRaster::resolve(true, None);
+        let runs = runs(&layout);
+        assert!(
+            runs.len() >= 2,
+            "the readout must be its own run: {}",
+            runs.len()
+        );
+        assert!(
+            runs[0].0.fract() != 0.0,
+            "the centered line must start at a fraction"
+        );
+        for t in transforms() {
+            for (x0, _, baseline, glyphs) in &runs {
+                let dx = run_snap_dx(&raster, t, *x0, *baseline);
+                let snapped = t.then_translate((dx, 0.0).into());
+                let device = (t * kurbo::Point::new(*x0, *baseline)).x;
+                // The first glyph sits on the run origin; it lands in bucket 0
+                // of the column the origin rounds to.
+                assert_eq!(glyphs[0] as f64, *x0);
+                let (col, bucket) = glifo_column_and_bucket(snapped, glyphs[0]);
+                assert_eq!(
+                    (col, bucket),
+                    (device.round(), 0),
+                    "transform {t:?} run at {x0}"
+                );
+                // The rest of the run moves rigidly: advances are untouched.
+                for g in glyphs {
+                    let before = (t * kurbo::Point::new(*g as f64, 0.0)).x;
+                    let after = (snapped * kurbo::Point::new(*g as f64, 0.0)).x;
+                    assert!((after - before - dx).abs() < 1e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rotated_and_unhinted_runs_are_not_moved() {
+        let Some(layout) = layout() else { return };
+        let runs = runs(&layout);
+        let hinted = TextRaster::resolve(true, None);
+        let unhinted = TextRaster {
+            hint: false,
+            ..hinted
+        };
+        for (x0, _, baseline, _) in &runs {
+            let rot = Affine::translate((40.37, 20.6)) * Affine::rotate(0.3);
+            assert_eq!(run_snap_dx(&hinted, rot, *x0, *baseline), 0.0);
+            let vert =
+                Affine::translate((40.37, 20.6)) * Affine::rotate(std::f64::consts::FRAC_PI_2);
+            assert_eq!(run_snap_dx(&hinted, vert, *x0, *baseline), 0.0);
+            let t = Affine::translate((40.37, 20.6));
+            assert_eq!(run_snap_dx(&unhinted, t, *x0, *baseline), 0.0);
+        }
+    }
+
+    #[test]
+    fn selection_and_caret_follow_the_snapped_runs() {
+        let Some(layout) = layout() else { return };
+        let raster = TextRaster::resolve(true, None);
+        let runs = runs(&layout);
+        for t in transforms() {
+            let a = t.as_coeffs()[0];
+            let snaps = RunSnaps::new(&layout, t, &raster);
+            let dx: Vec<f64> = runs
+                .iter()
+                .map(|(x0, _, b, _)| run_snap_dx(&raster, t, *x0, *b) / a)
+                .collect();
+            let (r0, r1) = (&runs[0], &runs[runs.len() - 1]);
+            // A highlight over the whole line: its left edge moves with the
+            // first run, its right edge with the last.
+            let full = snaps.snap_rect(0, kurbo::Rect::new(r0.0, 0.0, r1.1, 10.0));
+            assert!((full.x0 - (r0.0 + dx[0])).abs() < 1e-9);
+            assert!((full.x1 - (r1.1 + dx[runs.len() - 1])).abs() < 1e-9);
+            // At the boundary between two runs a caret (a left edge) follows
+            // the run that starts there, and a highlight that ends there
+            // follows the run that ends there.
+            let boundary = runs[1].0;
+            assert_eq!(snaps.dx_at(0, boundary, false), dx[1]);
+            assert_eq!(snaps.dx_at(0, boundary, true), dx[0]);
+            // The caret's line is found from its y.
+            assert_eq!(snaps.line_at(layout.height() as f64 / 2.0), 0);
+            // Past the end of the line: the nearest run.
+            assert_eq!(snaps.dx_at(0, r1.1 + 50.0, false), dx[runs.len() - 1]);
+            assert_eq!(snaps.dx_at(0, -5.0, true), dx[0]);
+            assert_eq!(snaps.dx_at(7, 10.0, false), 0.0);
+        }
+    }
+}

@@ -732,8 +732,10 @@ pub(crate) fn draw_line_text_shadows(
             }
 
             let shadow_transform = transform * Affine::translate(shadow.offset);
-            for run in batch() {
-                draw_glyph_run(scene, &run, shadow.color, shadow_transform);
+            // polyvox R-OIP.3: a shadow moves with its run's snapped glyphs.
+            for (run, record) in batch().zip(&run_records[start..end]) {
+                let run_transform = shadow_transform.then_translate((record.snap_dx, 0.0).into());
+                draw_glyph_run(scene, &run, shadow.color, run_transform);
             }
             if has_decorations {
                 flush_line_decorations(

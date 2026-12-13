@@ -6,13 +6,16 @@ use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Sel
 use peniko::Fill;
 use std::sync::Arc;
 
-use crate::color::{Color, ToColorColor as _};
+use crate::color::{Color, ToColorColor as _, is_invisible};
 use crate::text_decorations::{
     DecorationRunGeometry, DecorationStackEntry, LineDecoration, ResolvedDecoration,
     ResolvedTextShadow, WinAscentCache, draw_line_text_shadows, flush_line_decorations,
     resolve_decoration_entry,
 };
 use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
+use blitz_traits::text_raster::TextRaster;
+
+use super::snap::{RunSnaps, dom_text_raster, run_snap_dx};
 
 /// Draw the backgrounds of inline elements (e.g. `<span style="background: ...">`).
 ///
@@ -30,6 +33,7 @@ pub(crate) fn draw_inline_backgrounds<'a>(
     transform: Affine,
     inline_root_id: NodeId,
 ) {
+    let raster = dom_text_raster();
     for line in lines {
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
@@ -51,7 +55,7 @@ pub(crate) fn draw_inline_backgrounds<'a>(
                 .background_color
                 .resolve_to_absolute(&current_color)
                 .as_srgb_color();
-            if bg_color == Color::TRANSPARENT {
+            if is_invisible(bg_color) {
                 continue;
             }
 
@@ -62,6 +66,9 @@ pub(crate) fn draw_inline_backgrounds<'a>(
             let y0 = baseline - metrics.ascent as f64;
             let y1 = baseline + metrics.descent as f64;
             let rect = Rect::new(x, y0, x + w, y1);
+            // Behind the run's snapped glyphs, not its unsnapped layout box (R-OIP.3).
+            let dx = run_snap_dx(&raster, transform, x, baseline);
+            let transform = transform.then_translate((dx, 0.0).into());
 
             scene.fill(
                 Fill::NonZero,
@@ -80,6 +87,9 @@ pub(crate) fn draw_inline_backgrounds<'a>(
 pub(crate) struct RunRecord {
     pub(crate) fill_color: Color,
     pub(crate) shadows: Option<Arc<[ResolvedTextShadow]>>,
+    /// polyvox R-OIP.3: the device-space x shift that puts the run's origin on
+    /// a whole device column. Its glyphs and their shadows both move by it.
+    pub(crate) snap_dx: f64,
 }
 
 /// Reusable scratch storage for drawing text across all inline formatting contexts in a
@@ -123,6 +133,9 @@ pub(crate) fn stroke_text<'a>(
     path_scratch.clear();
     deco_boxes.clear();
     run_records.clear();
+    let raster = dom_text_raster();
+    // Device px to layout units, for moving decoration extents with the glyphs.
+    let layout_per_device = transform.as_coeffs()[0];
 
     // Persistent stack mirroring the ancestor path (inline root -> current run's
     // node) as we walk the runs. The `text-decoration-*` properties are *not*
@@ -193,9 +206,17 @@ pub(crate) fn stroke_text<'a>(
             let fill_color = brush_override.unwrap_or(fill_color);
             let shadows = shadows.filter(|_| brush_override.is_none());
             line_has_shadows |= shadows.is_some();
+            // polyvox R-OIP.3: the run's origin on a whole device column.
+            let snap_dx = run_snap_dx(
+                &raster,
+                transform,
+                glyph_run.offset() as f64,
+                glyph_run.baseline() as f64,
+            );
             run_records.push(RunRecord {
                 fill_color,
                 shadows,
+                snap_dx,
             });
 
             // Accumulate this run's contribution to each decorating box on its ancestor
@@ -214,7 +235,13 @@ pub(crate) fn stroke_text<'a>(
                 css_font_size,
             };
             let run_node_id = style.brush.id;
-            let run_x0 = glyph_run.offset() as f64;
+            // The decoration follows the snapped glyphs.
+            let snap = if snap_dx == 0.0 {
+                0.0
+            } else {
+                snap_dx / layout_per_device
+            };
+            let run_x0 = glyph_run.offset() as f64 + snap;
             let run_x1 = run_x0 + glyph_run.advance() as f64;
 
             for entry in stack.iter() {
@@ -280,7 +307,8 @@ pub(crate) fn stroke_text<'a>(
 
         // Pass 3: the glyphs themselves.
         for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
-            draw_glyph_run(scene, &glyph_run, record.fill_color, transform);
+            let glyph_transform = transform.then_translate((record.snap_dx, 0.0).into());
+            draw_glyph_run(scene, &glyph_run, record.fill_color, glyph_transform);
         }
 
         // Pass 4: decorations, on top of the glyphs.
@@ -338,20 +366,23 @@ pub(crate) fn draw_glyph_run(
         .skew()
         .map(|angle| Affine::skew(-angle.to_radians().tan() as f64, 0.0));
 
+    let raster = dom_text_raster();
     let embolden = if FONT_EMBOLDEN_ENABLED {
         font_embolden(font_size as f64, color, transform)
     } else {
-        kurbo::Vec2::default()
+        stem_darken_embolden(&raster, transform)
     };
 
     let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
     scene.draw_glyphs(
         run.font(),
         font_size,
-        if FONT_EMBOLDEN_ENABLED {
-            GlyphPixelSnap::Baseline
-        } else {
+        // `raster.hint` is upstream's `!FONT_EMBOLDEN_ENABLED`, except that
+        // stem darkening keeps hinting on (polyvox R-OIP.3).
+        if raster.hint {
             GlyphPixelSnap::Hinted
+        } else {
+            GlyphPixelSnap::Baseline
         },
         normalized_coords,
         embolden,
@@ -393,9 +424,12 @@ pub(crate) fn draw_text_selection(
     let anchor = Cursor::from_byte_index(layout, selection_start, Affinity::Downstream);
     let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
     let selection = Selection::new(anchor, focus);
+    // polyvox R-OIP.3: the highlight sits on the snapped glyph runs.
+    let snaps = RunSnaps::new(layout, transform, &dom_text_raster());
 
-    selection.geometry_with(layout, |rect, _line_idx| {
+    selection.geometry_with(layout, |rect, line_idx| {
         let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
+        let rect = snaps.snap_rect(line_idx, rect);
         scene.fill(
             Fill::NonZero,
             transform,
@@ -405,6 +439,31 @@ pub(crate) fn draw_text_selection(
             AntiAliasing::Enabled,
         );
     });
+}
+
+/// Synthetic stem darkening (polyvox R-OCZ.9) as a glifo embolden.
+///
+/// The amount and its `BLITZ_TEXT_STEM_DARKEN` override live in
+/// `blitz_traits::text_raster` since polyvox R-OIP.3, so the embedder's own
+/// glyph renderers read the same amount. Why it exists: DirectWrite
+/// gamma-corrects and stem-darkens coverage before blending and vello blends
+/// area coverage directly, which left native stems at 1 px where Chromium put
+/// them at 2. Expanding the outline is the closest lever this stack has, a
+/// mitigation for a renderer difference, not a root-cause fix. The amount is in
+/// device pixels; glifo (since 0.5) applies an embolden in user units scaled by
+/// the run transform, so it is divided by the transform's scale the way
+/// `font_embolden` does.
+fn stem_darken_embolden(raster: &TextRaster, transform: Affine) -> kurbo::Vec2 {
+    let (x, y) = raster.stem_darken();
+    if x == 0.0 && y == 0.0 {
+        return kurbo::Vec2::default();
+    }
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let (scale_x, scale_y) = (a.hypot(b), c.hypot(d));
+    if !(scale_x.is_finite() && scale_y.is_finite() && scale_x > 0.0 && scale_y > 0.0) {
+        return kurbo::Vec2::default();
+    }
+    kurbo::Vec2::new(x / scale_x, y / scale_y)
 }
 
 /// Approximates macOS font smoothing (stem dilation). CoreGraphics dilates each side by an amount
