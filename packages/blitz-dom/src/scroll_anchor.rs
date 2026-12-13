@@ -34,6 +34,8 @@ fn has_layout(node: &Node) -> bool {
 
 fn is_scroll_container(node: &Node) -> bool {
     use style::values::computed::Overflow;
+    // Upstream moved the cheap `clone_*` getters onto this trait.
+    use stylo_taffy::CopyStyleGetters;
     node.primary_styles().is_some_and(|style| {
         let scrolls =
             |o: Overflow| matches!(o, Overflow::Auto | Overflow::Scroll | Overflow::Hidden);

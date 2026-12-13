@@ -296,11 +296,11 @@ impl TextInputData {
                 _ => None,
             },
             #[cfg(not(target_os = "macos"))]
-            Key::Insert if action_mod && !shift => Some(ClipboardChord::Copy),
+            Key::Named(NamedKey::Insert) if action_mod && !shift => Some(ClipboardChord::Copy),
             #[cfg(not(target_os = "macos"))]
-            Key::Insert if shift && !action_mod => Some(ClipboardChord::Paste),
+            Key::Named(NamedKey::Insert) if shift && !action_mod => Some(ClipboardChord::Paste),
             #[cfg(not(target_os = "macos"))]
-            Key::Delete if shift && !action_mod => Some(ClipboardChord::Cut),
+            Key::Named(NamedKey::Delete) if shift && !action_mod => Some(ClipboardChord::Cut),
             _ => None,
         };
         if let Some(clip) = clip {
@@ -462,7 +462,7 @@ impl TextInputData {
             // WM_CHAR). Every other text field on Windows takes it, so this one
             // does too. Control characters stay out: Enter, Tab and Backspace
             // have their own arms when they come as real keys.
-            Key::Unidentified
+            Key::Named(NamedKey::Unidentified)
                 if !mods.contains(Modifiers::CONTROL) && !mods.contains(Modifiers::SUPER) =>
             {
                 if let Some(s) = event
