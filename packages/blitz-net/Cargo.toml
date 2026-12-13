@@ -4,7 +4,6 @@ description = "Blitz networking"
 documentation = "https://docs.rs/blitz-net"
 version.workspace = true
 license.workspace = true
-homepage.workspace = true
 repository.workspace = true
 categories.workspace = true
 edition.workspace = true
@@ -13,7 +12,7 @@ rust-version.workspace = true
 [features]
 http2 = ["reqwest/http2"]
 cookies = ["reqwest/cookies"]
-multipart = ["reqwest/multipart", "reqwest/stream"]
+multipart = ["reqwest/multipart", "reqwest/stream", "reqwest-middleware?/multipart"]
 cache = ["dep:reqwest-middleware", "dep:http-cache-reqwest", "dep:directories", "dep:http-cache"]
 tracing = ["dep:tracing"]
 
@@ -25,7 +24,9 @@ blitz-traits = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 # polyvox R-OHA.17: rustls with the platform verifier (the OS trust store), no
 # built-in crypto provider: the embedding app installs ring before any client
-# is built, so blitz-net shares the one TLS stack the app uses.
+# is built, so blitz-net shares the one TLS stack the app uses. Every target,
+# Android included, takes this one reqwest, so native-tls never reaches the
+# embedder's lockfile.
 reqwest = { workspace = true, features = ["charset", "rustls-no-provider", "form"] }
 data-url = { workspace = true }
 

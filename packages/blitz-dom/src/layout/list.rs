@@ -1,6 +1,7 @@
 use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use parley::FontFamily;
+use parley_web::{CaseTransform, InlineBuilder};
 use style::computed_values::list_style_type::T as ListStyleType;
 use style::{
     computed_values::list_style_position::T as ListStylePosition, counter_style::CounterStyle,
@@ -10,7 +11,7 @@ use stylo_taffy::CopyStyleGetters;
 use crate::{
     BaseDocument,
     node::{ListItemLayout, ListItemLayoutPosition, Marker},
-    stylo_to_parley,
+    text::parley::stylo_to_parley,
 };
 
 pub(super) const BULLET_FONT_FAMILY: &str = "Bullet, monospace, sans-serif";
@@ -80,6 +81,10 @@ fn node_list_item_child(
         ListStylePosition::Inside => ListItemLayoutPosition::Inside,
         ListStylePosition::Outside => {
             let mut parley_style = stylo_to_parley::style(child_id, &styles);
+            // The UA stylesheet gives `::marker` `white-space: pre` (CSS Lists 3
+            // §3.1). Without it the builder collapses the trailing space of
+            // "1. " away and an outside marker ends flush against the item text.
+            parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
 
             if let Some(font_family) = font_for_bullet_style(list_style_type) {
                 parley_style.font_family = font_family;
@@ -94,17 +99,21 @@ fn node_list_item_child(
             // families as it takes it.
             blitz_traits::text_demand::demand(marker_text);
 
-            // Create a parley tree builder
             let mut font_ctx = doc.font_ctx.lock().unwrap();
-            let mut builder = doc.layout_ctx.tree_builder(
-                &mut font_ctx,
-                doc.viewport.scale(),
-                true,
-                &parley_style,
+            let runs = doc
+                .layout_ctx
+                .style_run_builder(&mut font_ctx, doc.viewport.scale(), true);
+            let mut builder = InlineBuilder::new(
+                runs,
+                &mut doc.inline_scratch,
+                parley_style,
+                CaseTransform::NONE,
+                String::new(),
             );
-            builder.push_text(marker_text);
+            builder.push_generated_text(child_id, marker_text);
 
-            let mut layout = builder.build().0;
+            let mut layout = parley::Layout::new();
+            builder.build_into(&mut layout);
             let width = layout.calculate_content_widths().max;
             layout.break_all_lines(Some(width));
 
@@ -112,7 +121,11 @@ fn node_list_item_child(
         }
     };
 
-    Some(ListItemLayout { marker, position })
+    Some(ListItemLayout {
+        marker,
+        position,
+        content_box_subpixel_offset: taffy::Point::ZERO,
+    })
 }
 
 // Determine the marker to render for a given list style type
@@ -131,6 +144,7 @@ fn marker_for_style(list_style_type: &ListStyleType, index: usize) -> Option<Mar
                 Marker::String(format!("{}. ", marker.to_ascii_uppercase()))
             }
             "decimal" => Marker::String(format!("{}. ", index + 1)),
+            "cjk-decimal" => Marker::String(cjk_decimal_marker(index + 1)),
             "disc" => Marker::Char('•'),
             "circle" => Marker::Char('◦'),
             "square" => Marker::Char('▪'),
@@ -158,6 +172,21 @@ fn marker_for_style(list_style_type: &ListStyleType, index: usize) -> Option<Mar
             }
         }
     })
+}
+
+fn cjk_decimal_marker(ordinal: usize) -> String {
+    const DIGITS: [char; 10] = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+    let exponent = ordinal.checked_ilog10().unwrap_or(0);
+    // The digits and suffix each occupy three UTF-8 bytes.
+    let mut marker = String::with_capacity(3 * (exponent as usize + 2));
+    let mut divisor = 10usize.pow(exponent);
+    while divisor != 0 {
+        marker.push(DIGITS[(ordinal / divisor) % 10]);
+        divisor /= 10;
+    }
+    marker.push('、');
+    marker
 }
 
 // Override the font to our specific bullet font when rendering bullets

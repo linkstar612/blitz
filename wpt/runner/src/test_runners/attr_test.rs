@@ -53,7 +53,7 @@ pub fn process_attr_test(
         // Scripts may have mutated the DOM: re-resolve and load any
         // newly-requested resources
         let mut doc = script_document.inner_mut();
-        doc.resolve(0.0);
+        doc.resolve_at_frame_time();
         pump_net_provider(ctx, &mut doc);
 
         return match harness_results {
@@ -188,16 +188,12 @@ pub fn check_node_layout(doc: &BaseDocument, node_id: NodeId) -> Vec<String> {
 
                         "data-expected-client-width" => check_attr(name, value, client_width),
                         "data-expected-client-height" => check_attr(name, value, client_height),
-                        "data-expected-scroll-width" => check_attr(
-                            name,
-                            value,
-                            client_width.max(layout.scrollable_overflow_rect.right),
-                        ),
-                        "data-expected-scroll-height" => check_attr(
-                            name,
-                            value,
-                            client_height.max(layout.scrollable_overflow_rect.bottom),
-                        ),
+                        "data-expected-scroll-width" => {
+                            check_attr(name, value, node.scroll_width())
+                        }
+                        "data-expected-scroll-height" => {
+                            check_attr(name, value, node.scroll_height())
+                        }
                         "data-expected-bounding-client-rect-width" => {
                             check_attr(name, value, layout.size.width)
                         }

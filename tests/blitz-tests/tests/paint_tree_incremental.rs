@@ -19,7 +19,7 @@ fn make_doc(html: &str, incremental: bool) -> HtmlDocument {
             ..Default::default()
         },
     );
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
     doc
 }
 
@@ -74,12 +74,12 @@ fn hoisted_entry(doc: &HtmlDocument, sc_root: NodeId, child: NodeId) -> Option<(
 fn hover(doc: &mut HtmlDocument, selector: &str) {
     let (x, y) = center(doc, selector);
     assert!(doc.set_hover_to(x, y), "hover {selector}");
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
 }
 
 fn unhover(doc: &mut HtmlDocument) {
     assert!(doc.set_hover_to(399.0, 399.0));
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
 }
 
 const STALE_POSITION: &str = r#"<html><head><style>
@@ -109,7 +109,7 @@ fn hoisted_position_follows_layout_in_same_frame() {
 
         // Hover A (single resolve): A is 60px tall, B starts at y=60.
         assert!(doc.set_hover_to(50.0, 10.0));
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(doc.get_node(a).unwrap().final_layout().size.height, 60.0);
         assert_eq!(abs_pos(&doc, b), (0.0, 60.0));
 
@@ -226,7 +226,7 @@ fn viewport_resize_moves_hoisted_box_without_rebuild() {
         assert_eq!(hit(&doc, 210.0, 10.0), b);
 
         doc.set_viewport(Viewport::new(200, 400, 1.0, ColorScheme::Light));
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(abs_pos(&doc, b), (100.0, 0.0));
         assert_eq!(hit(&doc, 110.0, 10.0), b, "incremental={incremental}");
         assert_ne!(hit(&doc, 90.0, 10.0), b, "incremental={incremental}");
@@ -259,7 +259,7 @@ fn scroll_moves_hoisted_box_without_resolve() {
         assert_eq!(hoisted_entry(&doc, root, b), Some((1, (0.0, 100.0))));
 
         let generation = doc.tree().geometry_generation();
-        doc.scroll_node_by(s, 0.0, -90.0, |_| {});
+        doc.scroll_node_by(s, 0.0, -90.0);
         assert_eq!(doc.get_node(s).unwrap().scroll_offset().y, 90.0);
         assert_ne!(doc.tree().geometry_generation(), generation);
 
@@ -267,7 +267,7 @@ fn scroll_moves_hoisted_box_without_resolve() {
         assert_eq!(hit(&doc, 50.0, 20.0), b, "incremental={incremental}");
         assert_eq!(hoisted_entry(&doc, root, b), Some((1, (0.0, 10.0))));
 
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(hit(&doc, 50.0, 20.0), b);
     }
 }
@@ -303,13 +303,13 @@ fn hoisted_position_is_memoised_per_generation() {
     assert!(entry(&doc));
 
     // Layout ran: the cache is stale until next use.
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
     assert!(!entry(&doc));
     let _ = doc.hit(50.0, 20.0);
     assert!(entry(&doc));
 
     // Scrolled: likewise.
-    doc.scroll_node_by(s, 0.0, -90.0, |_| {});
+    doc.scroll_node_by(s, 0.0, -90.0);
     assert!(!entry(&doc));
     assert_eq!(hit(&doc, 50.0, 20.0), b);
     assert!(entry(&doc));
@@ -395,7 +395,7 @@ fn reparent_from_flex_to_block_rebuilds_child() {
         assert_eq!(hit(&doc, 50.0, 50.0), inner);
 
         doc.mutate().append_children(block, &[item]);
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         assert!(
             doc.get_node(item).unwrap().stacking_context.is_none(),
@@ -451,12 +451,12 @@ fn hoisted_children_of_scrolled_sc_root_are_hit() {
         assert_eq!(hoisted_entry(&doc, s, b), Some((1, (0.0, 100.0))));
         assert_ne!(hit(&doc, 50.0, 20.0), b);
 
-        doc.scroll_node_by(s, 0.0, -90.0, |_| {});
+        doc.scroll_node_by(s, 0.0, -90.0);
         assert_eq!(doc.get_node(s).unwrap().scroll_offset().y, 90.0);
         // B now spans y=10..30 within the 50px scroller.
         assert_eq!(hit(&doc, 50.0, 20.0), b, "incremental={incremental}");
 
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(hit(&doc, 50.0, 20.0), b, "incremental={incremental}");
     }
 }
@@ -628,7 +628,7 @@ fn fixed_boxes_scroll_only_with_a_non_viewport_containing_block() {
         assert_eq!(hit(&doc, 20.0, 60.0), g0);
         assert_eq!(hit(&doc, 60.0, 60.0), g1);
 
-        doc.scroll_node_by(s, 0.0, -20.0, |_| {});
+        doc.scroll_node_by(s, 0.0, -20.0);
         assert_eq!(doc.get_node(s).unwrap().scroll_offset().y, 20.0);
         let tall = id(&doc, "#tall");
         assert_eq!(
@@ -652,16 +652,52 @@ fn fixed_boxes_scroll_only_with_a_non_viewport_containing_block() {
             "z-index fixed scrolled with its CB ({incremental})"
         );
 
+        // `hit` takes page coordinates: the boxes stay at the same client
+        // position, which the viewport scroll has moved 30px down the page
         doc.set_viewport_scroll(blitz_dom::Point { x: 0.0, y: 30.0 });
         assert_eq!(
-            hit(&doc, 20.0, 60.0),
+            hit(&doc, 20.0, 90.0),
             g0,
             "z-auto fixed under viewport scroll ({incremental})"
         );
         assert_eq!(
-            hit(&doc, 60.0, 60.0),
+            hit(&doc, 60.0, 90.0),
             g1,
             "z-index fixed under viewport scroll ({incremental})"
         );
+    }
+}
+
+const LIFTED_POSITIONED: &str = r#"<html><head><style>
+    body { margin: 0; }
+    #item { position: relative; display: flex; margin: 20px; padding: 10px 0; }
+    #item::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 4px; }
+    #body { flex: auto; padding-left: 5px; }
+    #comment { position: relative; margin-left: -10px; height: 40px; }
+</style></head><body>
+    <div id="item"><div id="body"><div id="comment"></div></div></div>
+</body></html>"#;
+
+/// A positioned box inside a static box is painted (and hit-tested) by its
+/// nearest positioned ancestor, after that ancestor's earlier positioned
+/// children in tree order (CSS 2.1 Appendix E step 8), not by its static
+/// parent before them.
+#[test]
+fn positioned_descendant_of_static_box_paints_above_earlier_positioned_sibling() {
+    for incremental in [false, true] {
+        let doc = make_doc(LIFTED_POSITIONED, incremental);
+        let item = id(&doc, "#item");
+        let body = id(&doc, "#body");
+        let comment = id(&doc, "#comment");
+        let before = doc.get_node(item).unwrap().before().unwrap();
+
+        assert!(!paint_children(&doc, body).contains(&comment));
+        let item_paint = paint_children(&doc, item);
+        let pos = |n| item_paint.iter().position(|&c| c == n);
+        assert!(pos(body) < pos(before), "{item_paint:?}");
+        assert!(pos(before) < pos(comment), "{item_paint:?}");
+
+        assert_eq!(hit(&doc, 22.0, 50.0), comment, "{incremental}");
+        assert_eq!(hit(&doc, 22.0, 25.0), before, "{incremental}");
     }
 }

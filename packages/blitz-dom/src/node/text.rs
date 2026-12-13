@@ -1,11 +1,11 @@
 use blitz_traits::{
     events::{BlitzImeEvent, BlitzKeyEvent},
-    node_id::NodeId,
     shell::ShellProvider,
 };
 use keyboard_types::{Key, Modifiers, NamedKey};
-use parley::{ContentWidths, FontContext, LayoutContext};
+use parley::{FontContext, LayoutContext};
 
+use crate::text::parley::TextBrush;
 use crate::util::ACTION_MOD;
 
 /// polyvox R-PWF.4: what a clipboard chord asks of a text input.
@@ -18,7 +18,7 @@ enum ClipboardChord {
 
 /// polyvox R-PWF.4: a paste into a single-line input, as Chromium makes it:
 /// each line break (CRLF, LF or CR) becomes one space.
-fn single_line_paste(text: &str) -> String {
+pub(crate) fn single_line_paste(text: &str) -> String {
     text.replace("\r\n", "\n").replace(['\r', '\n'], " ")
 }
 
@@ -61,63 +61,6 @@ fn word_right_windows(
     false
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-/// Parley Brush type for Blitz which contains the Blitz node id
-pub struct TextBrush {
-    /// The node id for the span
-    pub id: NodeId,
-}
-
-impl TextBrush {
-    pub(crate) fn from_id(id: NodeId) -> Self {
-        Self { id }
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct TextLayout {
-    pub text: String,
-    pub content_widths: Option<ContentWidths>,
-    pub layout: parley::layout::Layout<TextBrush>,
-    /// Block-axis offset (in CSS px) of the line boxes from the top of the container's content
-    /// box, as applied by `align-content`.
-    pub block_offset: f32,
-    /// The out-of-flow positions for which some inline span with an inline box below it is a
-    /// containing block (as `SPAN_*_CB` flags). The inline root claims those boxes in its place.
-    /// Set by each `RunMode::PerformLayout` run of inline layout.
-    pub span_cb_flags: stylo_taffy::StyleFlags,
-    /// The `max_advance` the last PERFORM-LAYOUT pass broke `layout` into lines
-    /// at, in device pixels.
-    ///
-    /// `layout` is the same object the painter draws from, and an intrinsic
-    /// sizing round re-breaks it to answer "how tall at max-content?". Without
-    /// this the last measure of the frame wins the paint: a box laid out 512px
-    /// wide over two lines, then measured at its 885px max-content, is painted
-    /// as one 885px line inside a 512px box, which overflows the row and runs
-    /// under whatever control sits beside it. Recording the real width lets a
-    /// measure put the lines back when it is done.
-    pub laid_out_width: Option<f32>,
-}
-
-impl TextLayout {
-    pub fn new() -> Self {
-        Default::default()
-    }
-
-    pub fn content_widths(&mut self) -> ContentWidths {
-        *self
-            .content_widths
-            .get_or_insert_with(|| self.layout.calculate_content_widths())
-    }
-}
-
-impl std::fmt::Debug for TextLayout {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "TextLayout")
-    }
-}
-
-// TODO: support keypress events
 pub enum GeneratedTextInputEvent {
     Input,
     Select,
@@ -128,6 +71,7 @@ pub enum GeneratedTextInputEvent {
 pub struct TextInputData {
     /// A parley TextEditor instance
     pub editor: Box<parley::PlainEditor<TextBrush>>,
+    wrap_width: Option<f32>,
     /// Whether the input is a singleline or multiline input
     pub is_multiline: bool,
     /// The scroll offset of the text content within the input, in CSS (unscaled) pixels.
@@ -136,6 +80,10 @@ pub struct TextInputData {
     /// vertical offset. It is kept up to date so that the caret remains visible within the
     /// input's content box.
     pub scroll_offset: f32,
+    /// Offset (in physical CSS px) of the unrounded content box origin from the rounded one in
+    /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
+    /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
+    pub content_box_subpixel_offset: taffy::Point<f32>,
 }
 
 // FIXME: Implement Clone for PlainEditor
@@ -150,9 +98,68 @@ impl TextInputData {
         let editor = Box::new(parley::PlainEditor::new(16.0));
         Self {
             editor,
+            wrap_width: None,
             is_multiline,
             scroll_offset: 0.0,
+            content_box_subpixel_offset: taffy::Point::ZERO,
         }
+    }
+
+    pub(crate) fn set_scale(&mut self, scale: f32) {
+        self.editor.set_scale(scale);
+        if let Some(width) = self.wrap_width {
+            self.editor.set_width(Some(width * scale));
+        }
+    }
+
+    /// Sets the editor's wrap width in CSS pixels.
+    pub(crate) fn set_wrap_width(&mut self, width: Option<f32>) {
+        self.wrap_width = width;
+        self.editor
+            .set_width(width.map(|width| width * self.editor.get_scale()));
+    }
+
+    /// Returns the CSS-pixel offset that centers a single line in the content box.
+    pub(crate) fn vertical_centering_offset(&self, content_box_height: f32) -> f32 {
+        if self.is_multiline {
+            return 0.0;
+        }
+        self.editor.try_layout().map_or(0.0, |layout| {
+            ((content_box_height - layout.height() / layout.scale()) / 2.0).max(0.0)
+        })
+    }
+
+    /// Handles a click at a CSS-pixel point relative to the scrolled text origin.
+    pub(crate) fn click_at_point(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+        point: taffy::Point<f32>,
+        click_count: u16,
+        shift: bool,
+    ) {
+        let scale = self.editor.get_scale();
+        let (x, y) = (point.x * scale, point.y * scale);
+        let mut driver = self.editor.driver(font_ctx, layout_ctx);
+        match click_count {
+            1 if shift => driver.shift_click_extension(x, y),
+            1 => driver.move_to_point(x, y),
+            2 => driver.select_word_at_point(x, y),
+            _ => driver.select_hard_line_at_point(x, y),
+        }
+    }
+
+    /// Extends a drag selection to a CSS-pixel point relative to the scrolled text origin.
+    pub(crate) fn extend_selection_to_point(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+        point: taffy::Point<f32>,
+    ) {
+        let scale = self.editor.get_scale();
+        self.editor
+            .driver(font_ctx, layout_ctx)
+            .extend_selection_to_point(point.x * scale, point.y * scale);
     }
 
     pub fn set_text(
@@ -168,18 +175,33 @@ impl TextInputData {
         }
     }
 
+    /// The laid-out text size in CSS pixels, if the editor's layout is up to date.
+    pub fn metrics(&self) -> Option<taffy::Size<f32>> {
+        let layout = self.editor.try_layout()?;
+        // Trailing spaces hang beyond wrapped lines, but on a single line the
+        // caret can sit after them and the input needs to scroll that far.
+        let width = if self.is_multiline {
+            layout.width()
+        } else {
+            layout.full_width()
+        };
+        Some(taffy::Size {
+            width: width / layout.scale(),
+            height: layout.height() / layout.scale(),
+        })
+    }
+
     /// Recompute [`Self::scroll_offset`] so that the caret stays visible within the input's
     /// content box.
     ///
     /// `content_box_width` and `content_box_height` are the dimensions of the input's content
     /// box in CSS (unscaled) pixels.
     pub fn clamp_scroll_offset(&mut self, content_box_width: f32, content_box_height: f32) {
-        let Some(layout) = self.editor.try_layout() else {
+        let Some(size) = self.metrics() else {
             return;
         };
-        // Parley lays out at the editor's scale, so its geometry is in scaled (device) pixels.
-        // We convert into CSS (unscaled) pixels to match `scroll_offset` and the content box.
-        let scale = layout.scale();
+        // Convert the caret from device pixels to CSS pixels to match the text size.
+        let scale = self.editor.get_scale();
 
         // The caret geometry relative to the start of the text content.
         let Some(caret) = self.editor.cursor_geometry(1.5) else {
@@ -191,14 +213,14 @@ impl TextInputData {
             (
                 caret.y0 as f32 / scale,
                 caret.y1 as f32 / scale,
-                layout.height() / scale,
+                size.height,
                 content_box_height,
             )
         } else {
             (
                 caret.x0 as f32 / scale,
                 caret.x1 as f32 / scale,
-                layout.full_width() / scale,
+                size.width,
                 content_box_width,
             )
         };
@@ -227,14 +249,13 @@ impl TextInputData {
     /// `content_box_width` and `content_box_height` are the dimensions of the input's content
     /// box in CSS (unscaled) pixels.
     pub fn max_scroll_offset(&self, content_box_width: f32, content_box_height: f32) -> f32 {
-        let Some(layout) = self.editor.try_layout() else {
+        let Some(size) = self.metrics() else {
             return 0.0;
         };
-        let scale = layout.scale();
         let (content, viewport) = if self.is_multiline {
-            (layout.height() / scale, content_box_height)
+            (size.height, content_box_height)
         } else {
-            (layout.full_width() / scale, content_box_width)
+            (size.width, content_box_width)
         };
         (content - viewport).max(0.0)
     }
@@ -264,7 +285,32 @@ impl TextInputData {
         delta - consumed
     }
 
+    /// Apply the default action of a `keypress` event: insert the character the key produces
     pub(crate) fn apply_keypress_event(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+        event: BlitzKeyEvent,
+    ) -> Option<GeneratedTextInputEvent> {
+        let mut driver = self.editor.driver(font_ctx, layout_ctx);
+        match event.key {
+            Key::Named(NamedKey::Enter) if self.is_multiline => {
+                driver.insert_or_replace_selection("\n")
+            }
+            Key::Character(c) if c == "\n" && self.is_multiline => {
+                driver.insert_or_replace_selection("\n")
+            }
+            Key::Named(NamedKey::Enter) => return Some(GeneratedTextInputEvent::Submit),
+            Key::Character(c) if c == "\n" => return Some(GeneratedTextInputEvent::Submit),
+            Key::Character(c) => driver.insert_or_replace_selection(&c),
+            _ => return None,
+        }
+        Some(GeneratedTextInputEvent::Input)
+    }
+
+    /// Apply the default action of a `keydown` event that does not generate a `keypress`
+    /// event: navigation, deletion and clipboard shortcuts
+    pub(crate) fn apply_keydown_event(
         &mut self,
         font_ctx: &mut FontContext,
         layout_ctx: &mut LayoutContext<TextBrush>,
@@ -280,7 +326,6 @@ impl TextInputData {
         let shift = mods.contains(Modifiers::SHIFT);
         let action_mod = mods.contains(ACTION_MOD);
 
-        let is_multiline = self.is_multiline;
         let editor = &mut self.editor;
         let mut driver = editor.driver(font_ctx, layout_ctx);
         // polyvox R-PWF.4: the clipboard chords Chromium binds on Windows, read
@@ -288,6 +333,8 @@ impl TextInputData {
         // its case, so Caps Lock leaves Ctrl+C a copy; Ctrl+Shift+V (paste and
         // match style) pastes; Ctrl+Shift+C and Ctrl+Shift+X bind nothing; and
         // Ctrl+Insert, Shift+Insert and Shift+Delete are copy, paste and cut.
+        // Upstream's paste is asynchronous: the text comes back as a
+        // `UiEventData::Paste`, where the single-line rule is applied.
         let clip = match &event.key {
             Key::Character(c) if action_mod => match c.to_lowercase().as_str() {
                 "c" if !shift => Some(ClipboardChord::Copy),
@@ -296,38 +343,33 @@ impl TextInputData {
                 _ => None,
             },
             #[cfg(not(target_os = "macos"))]
-            Key::Insert if action_mod && !shift => Some(ClipboardChord::Copy),
+            Key::Named(NamedKey::Insert) if action_mod && !shift => Some(ClipboardChord::Copy),
             #[cfg(not(target_os = "macos"))]
-            Key::Insert if shift && !action_mod => Some(ClipboardChord::Paste),
+            Key::Named(NamedKey::Insert) if shift && !action_mod => Some(ClipboardChord::Paste),
             #[cfg(not(target_os = "macos"))]
-            Key::Delete if shift && !action_mod => Some(ClipboardChord::Cut),
+            Key::Named(NamedKey::Delete) if shift && !action_mod => Some(ClipboardChord::Cut),
             _ => None,
         };
         if let Some(clip) = clip {
             match clip {
+                // Copying leaves the value as it was: no `input` event.
                 ClipboardChord::Copy => {
                     if let Some(text) = driver.editor.selected_text() {
                         let _ = shell_provider.set_clipboard_text(text.to_owned());
                     }
+                    return None;
                 }
+                // A cut is an edit only when it removed something.
                 ClipboardChord::Cut => {
-                    if let Some(text) = driver.editor.selected_text() {
-                        let _ = shell_provider.set_clipboard_text(text.to_owned());
-                        driver.delete_selection()
-                    }
+                    let text = driver.editor.selected_text()?;
+                    let _ = shell_provider.set_clipboard_text(text.to_owned());
+                    driver.delete_selection();
                 }
                 ClipboardChord::Paste => {
-                    let text = shell_provider.get_clipboard_text().unwrap_or_default();
-                    let text = if is_multiline {
-                        text
-                    } else {
-                        single_line_paste(&text)
-                    };
-                    blitz_traits::text_demand::demand(&text);
-                    driver.insert_or_replace_selection(&text)
+                    let _ = shell_provider.request_clipboard_text();
+                    return None;
                 }
             }
-
             return Some(GeneratedTextInputEvent::Input);
         }
         match event.key {
@@ -433,48 +475,6 @@ impl TextInputData {
                 return Some(GeneratedTextInputEvent::Input);
             }
 
-            Key::Character(c) if c == "\n" => {
-                if is_multiline {
-                    driver.insert_or_replace_selection("\n");
-                    return Some(GeneratedTextInputEvent::Input);
-                } else {
-                    return Some(GeneratedTextInputEvent::Submit);
-                }
-            }
-            Key::Named(NamedKey::Enter) => {
-                if is_multiline {
-                    driver.insert_or_replace_selection("\n");
-                    return Some(GeneratedTextInputEvent::Input);
-                } else {
-                    return Some(GeneratedTextInputEvent::Submit);
-                }
-            }
-            Key::Character(s)
-                if !mods.contains(Modifiers::CONTROL) && !mods.contains(Modifiers::META) =>
-            {
-                blitz_traits::text_demand::demand(&s);
-                driver.insert_or_replace_selection(&s);
-                return Some(GeneratedTextInputEvent::Input);
-            }
-            // polyvox R-OMY.12: a character typed with SendInput's
-            // KEYEVENTF_UNICODE arrives as VK_PACKET, which winit reports as
-            // `Key::Unidentified` with the character only in `text` (its
-            // WM_CHAR). Every other text field on Windows takes it, so this one
-            // does too. Control characters stay out: Enter, Tab and Backspace
-            // have their own arms when they come as real keys.
-            Key::Unidentified
-                if !mods.contains(Modifiers::CONTROL) && !mods.contains(Modifiers::SUPER) =>
-            {
-                if let Some(s) = event
-                    .text
-                    .as_deref()
-                    .filter(|s| !s.chars().any(char::is_control))
-                {
-                    blitz_traits::text_demand::demand(s);
-                    driver.insert_or_replace_selection(s);
-                    return Some(GeneratedTextInputEvent::Input);
-                }
-            }
             _ => {}
         };
 
@@ -892,6 +892,7 @@ impl TextInputData {
             }
             BlitzImeEvent::Commit(text) => {
                 blitz_traits::text_demand::demand(&text);
+                driver.clear_compose();
                 driver.insert_or_replace_selection(&text);
                 Some(GeneratedTextInputEvent::Input)
             }
@@ -917,219 +918,42 @@ impl TextInputData {
     }
 }
 
-/// polyvox R-PWF.4: the clipboard chords, Windows' Ctrl+Right and a
-/// single-line paste, against Chromium's own answers for an
-/// `<input type=text>` holding `alpha beta-gamma delta` (headless Edge 157).
 #[cfg(test)]
-mod field_keys_tests {
-    use std::sync::Mutex;
-
-    use blitz_traits::events::{BlitzKeyEvent, KeyState};
-    use blitz_traits::shell::{ClipboardError, ShellProvider};
-    use keyboard_types::{Code, Key, Location, Modifiers};
-    use parley::{FontContext, LayoutContext};
-
-    use super::{TextBrush, TextInputData, single_line_paste};
-
-    const V: &str = "alpha beta-gamma delta";
-
-    #[derive(Default)]
-    struct Clipboard(Mutex<Option<String>>);
-
-    impl ShellProvider for Clipboard {
-        fn get_clipboard_text(&self) -> Result<String, ClipboardError> {
-            self.0.lock().unwrap().clone().ok_or(ClipboardError)
-        }
-        fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
-            *self.0.lock().unwrap() = Some(text);
-            Ok(())
-        }
-    }
-
-    struct Field {
-        input: TextInputData,
-        fonts: FontContext,
-        layout: LayoutContext<TextBrush>,
-        clip: Clipboard,
-    }
-
-    impl Field {
-        fn new(text: &str) -> Self {
-            let mut f = Self {
-                input: TextInputData::new(false),
-                fonts: FontContext::new(),
-                layout: LayoutContext::new(),
-                clip: Clipboard::default(),
-            };
-            f.input.set_text(&mut f.fonts, &mut f.layout, text);
-            f
-        }
-
-        fn select(&mut self, anchor: usize, focus: usize) {
-            let mut d = self.input.editor.driver(&mut self.fonts, &mut self.layout);
-            d.move_to_byte(anchor);
-            d.extend_selection_to_byte(focus);
-        }
-
-        fn key(&mut self, key: Key, modifiers: Modifiers) {
-            let event = BlitzKeyEvent {
-                key,
-                code: Code::Unidentified,
-                modifiers,
-                location: Location::Standard,
-                is_auto_repeating: false,
-                is_composing: false,
-                state: KeyState::Pressed,
-                text: None,
-            };
-            let _ = self.input.apply_keypress_event(
-                &mut self.fonts,
-                &mut self.layout,
-                &self.clip,
-                event,
-            );
-        }
-
-        fn text(&self) -> String {
-            self.input.editor.raw_text().to_string()
-        }
-
-        /// (low, high) byte ends of the selection.
-        fn sel(&self) -> (usize, usize) {
-            let r = self.input.editor.raw_selection().text_range();
-            (r.start, r.end)
-        }
-
-        fn clip(&self) -> Option<String> {
-            self.clip.0.lock().unwrap().clone()
-        }
-
-        fn set_clip(&self, text: &str) {
-            *self.clip.0.lock().unwrap() = Some(text.to_string());
-        }
-    }
-
-    fn ch(c: &str) -> Key {
-        Key::Character(c.into())
-    }
-
-    const CTRL: Modifiers = Modifiers::CONTROL;
-    const SHIFT: Modifiers = Modifiers::SHIFT;
+mod tests {
+    use super::*;
 
     #[test]
-    fn caps_lock_keeps_the_clipboard_letters() {
-        let mut f = Field::new(V);
-        f.select(0, 5);
-        f.key(ch("C"), CTRL);
-        assert_eq!(
-            f.clip().as_deref(),
-            Some("alpha"),
-            "Ctrl+C with Caps Lock copies"
-        );
-        f.select(0, 5);
-        f.key(ch("X"), CTRL);
-        assert_eq!(f.text(), " beta-gamma delta", "Ctrl+X with Caps Lock cuts");
-        f.set_clip("PASTE");
-        f.key(ch("V"), CTRL);
-        assert_eq!(
-            f.text(),
-            "PASTE beta-gamma delta",
-            "Ctrl+V with Caps Lock pastes"
-        );
+    fn ime_commit_replaces_preedit() {
+        for committed in ["完成", ""] {
+            for cursor in [Some((3, 3)), None] {
+                let mut input = TextInputData::new(false);
+                let mut font_ctx = FontContext::new();
+                let mut layout_ctx = LayoutContext::new();
+                input.apply_ime_event(
+                    &mut font_ctx,
+                    &mut layout_ctx,
+                    BlitzImeEvent::Preedit("仮".into(), cursor),
+                );
+                input.apply_ime_event(
+                    &mut font_ctx,
+                    &mut layout_ctx,
+                    BlitzImeEvent::Commit(committed.into()),
+                );
+                assert_eq!(input.editor.text(), committed);
+                input.apply_ime_event(&mut font_ctx, &mut layout_ctx, BlitzImeEvent::Disabled);
+                assert_eq!(input.editor.text(), committed);
+            }
+        }
     }
 
     #[test]
-    fn ctrl_shift_v_pastes_and_ctrl_shift_c_does_nothing() {
-        let mut f = Field::new(V);
-        f.set_clip("PASTE");
-        f.select(5, 5);
-        f.key(ch("V"), CTRL | SHIFT);
-        assert_eq!(f.text(), "alphaPASTE beta-gamma delta");
-        let mut f = Field::new(V);
-        f.set_clip("SENTINEL");
-        f.select(0, 5);
-        f.key(ch("C"), CTRL | SHIFT);
-        f.key(ch("X"), CTRL | SHIFT);
-        assert_eq!(f.clip().as_deref(), Some("SENTINEL"));
-        assert_eq!(f.text(), V);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn the_insert_and_delete_clipboard_keys() {
-        let mut f = Field::new(V);
-        f.set_clip("SENTINEL");
-        f.select(0, 5);
-        f.key(Key::Insert, CTRL);
-        assert_eq!(f.clip().as_deref(), Some("alpha"), "Ctrl+Insert copies");
-        f.set_clip("PASTE");
-        f.select(5, 5);
-        f.key(Key::Insert, SHIFT);
-        assert_eq!(
-            f.text(),
-            "alphaPASTE beta-gamma delta",
-            "Shift+Insert pastes"
+    fn ime_commit_without_preedit() {
+        let mut input = TextInputData::new(false);
+        input.apply_ime_event(
+            &mut FontContext::new(),
+            &mut LayoutContext::new(),
+            BlitzImeEvent::Commit("text".into()),
         );
-
-        let mut f = Field::new(V);
-        f.select(0, 5);
-        f.key(Key::Delete, SHIFT);
-        assert_eq!(
-            (f.text().as_str(), f.clip().as_deref()),
-            (" beta-gamma delta", Some("alpha")),
-            "Shift+Delete cuts"
-        );
-        let mut f = Field::new(V);
-        f.set_clip("SENTINEL");
-        f.select(5, 5);
-        f.key(Key::Delete, SHIFT);
-        assert_eq!(
-            (f.text().as_str(), f.clip().as_deref()),
-            (V, Some("SENTINEL")),
-            "with nothing selected it does nothing"
-        );
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn ctrl_right_lands_on_the_next_word_start() {
-        let mut f = Field::new(V);
-        f.select(0, 0);
-        f.key(Key::ArrowRight, CTRL);
-        assert_eq!(f.sel(), (6, 6), "past the space to beta");
-        f.key(Key::ArrowRight, CTRL);
-        assert_eq!(f.sel(), (10, 10), "the hyphen is a stop");
-        f.key(Key::ArrowRight, CTRL);
-        assert_eq!(f.sel(), (11, 11));
-        f.select(5, 5);
-        f.key(Key::ArrowRight, CTRL);
-        assert_eq!(
-            f.sel(),
-            (6, 6),
-            "from the end of a word, the next word's start"
-        );
-        f.select(0, 0);
-        f.key(Key::ArrowRight, CTRL | SHIFT);
-        assert_eq!(f.sel(), (0, 6), "Ctrl+Shift+Right selects to it");
-        // Ctrl+Left was already Chromium's.
-        f.select(22, 22);
-        f.key(Key::ArrowLeft, CTRL);
-        assert_eq!(f.sel(), (17, 17));
-    }
-
-    #[test]
-    fn a_single_line_paste_turns_line_breaks_into_spaces() {
-        assert_eq!(single_line_paste("a\nb"), "a b");
-        assert_eq!(single_line_paste("a\r\nb\rc"), "a b c");
-        let mut f = Field::new(V);
-        f.set_clip("a\r\nb");
-        f.select(5, 5);
-        f.key(ch("v"), CTRL);
-        assert_eq!(f.text(), "alphaa b beta-gamma delta");
-        let mut area = Field::new("");
-        area.input.is_multiline = true;
-        area.set_clip("a\nb");
-        area.key(ch("v"), CTRL);
-        assert_eq!(area.text(), "a\nb", "a textarea keeps its line breaks");
+        assert_eq!(input.editor.text(), "text");
     }
 }

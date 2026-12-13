@@ -65,10 +65,10 @@ pub fn launch_url(url: &str) {
     let (url, bytes) = rt
         .block_on(net_provider.fetch_async(blitz_traits::net::Request::get(url)))
         .unwrap();
-    let html = std::str::from_utf8(bytes.as_ref()).unwrap();
+    let html = String::from_utf8_lossy(bytes.as_ref());
 
     launch_internal(
-        html,
+        &html,
         Config {
             stylesheets: Vec::new(),
             base_url: Some(url),
@@ -110,7 +110,7 @@ fn launch_internal(
     mut application: BlitzApplication<WindowRenderer>,
     net_provider: Arc<dyn NetProvider>,
 ) {
-    let doc = HtmlDocument::from_html(
+    let doc = HtmlDocument::from_markup(
         html,
         DocumentConfig {
             base_url: cfg.base_url,
@@ -133,7 +133,7 @@ fn launch_internal(
     application.add_window(window);
 
     // Run event loop
-    event_loop.run_app(application).unwrap()
+    event_loop.run_app(Box::new(application)).unwrap()
 }
 
 #[cfg(feature = "net")]
