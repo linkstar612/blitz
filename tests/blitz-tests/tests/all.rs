@@ -19,6 +19,7 @@ mod button_alignment;
 mod button_cursor;
 mod checked_attribute;
 mod clipboard;
+mod clipboard_chords;
 mod comment_layout;
 mod custom_widget_layout;
 mod custom_widget_redraw;

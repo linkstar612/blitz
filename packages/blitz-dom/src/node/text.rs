@@ -957,3 +957,221 @@ mod tests {
         assert_eq!(input.editor.text(), "text");
     }
 }
+
+/// polyvox R-PWF.4: the clipboard chords on a text input, on upstream's
+/// asynchronous paste. Copy and cut write the clipboard at once; a paste only
+/// asks the shell for the text (`request_clipboard_text`), which comes back as
+/// a `UiEventData::Paste` the document applies (the round trip and the
+/// single-line rule are in tests/blitz-tests/tests/clipboard_chords.rs).
+#[cfg(test)]
+mod field_keys_tests {
+    use std::sync::Mutex;
+
+    use blitz_traits::events::{BlitzKeyEvent, KeyState};
+    use blitz_traits::shell::{ClipboardError, ShellProvider};
+    use keyboard_types::{Code, Key, Location, Modifiers, NamedKey};
+    use parley::{FontContext, LayoutContext};
+
+    use super::{GeneratedTextInputEvent, TextBrush, TextInputData, single_line_paste};
+    use crate::util::ACTION_MOD;
+
+    const V: &str = "alpha beta-gamma delta";
+
+    /// The clipboard text, and how many pastes were asked for.
+    #[derive(Default)]
+    struct Clipboard(Mutex<(Option<String>, usize)>);
+
+    impl ShellProvider for Clipboard {
+        fn request_clipboard_text(&self) -> Result<(), ClipboardError> {
+            self.0.lock().unwrap().1 += 1;
+            Ok(())
+        }
+        fn set_clipboard_text(&self, text: String) -> Result<(), ClipboardError> {
+            self.0.lock().unwrap().0 = Some(text);
+            Ok(())
+        }
+    }
+
+    struct Field {
+        input: TextInputData,
+        fonts: FontContext,
+        layout: LayoutContext<TextBrush>,
+        clip: Clipboard,
+    }
+
+    impl Field {
+        fn new(text: &str) -> Self {
+            let mut f = Self {
+                input: TextInputData::new(false),
+                fonts: FontContext::new(),
+                layout: LayoutContext::new(),
+                clip: Clipboard::default(),
+            };
+            f.input.set_text(&mut f.fonts, &mut f.layout, text);
+            f
+        }
+
+        fn select(&mut self, anchor: usize, focus: usize) {
+            let mut d = self.input.editor.driver(&mut self.fonts, &mut self.layout);
+            d.move_to_byte(anchor);
+            d.extend_selection_to_byte(focus);
+        }
+
+        /// A key down; whether it edited the value (an `input` event).
+        fn key(&mut self, key: Key, modifiers: Modifiers) -> bool {
+            let event = BlitzKeyEvent {
+                key,
+                code: Code::Unidentified,
+                modifiers,
+                location: Location::Standard,
+                is_auto_repeating: false,
+                is_composing: false,
+                state: KeyState::Pressed,
+                text: None,
+            };
+            matches!(
+                self.input.apply_keydown_event(
+                    &mut self.fonts,
+                    &mut self.layout,
+                    &self.clip,
+                    event,
+                ),
+                Some(GeneratedTextInputEvent::Input)
+            )
+        }
+
+        fn text(&self) -> String {
+            self.input.editor.raw_text().to_string()
+        }
+
+        /// (low, high) byte ends of the selection.
+        #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+        fn sel(&self) -> (usize, usize) {
+            let r = self.input.editor.raw_selection().text_range();
+            (r.start, r.end)
+        }
+
+        fn clip(&self) -> Option<String> {
+            self.clip.0.lock().unwrap().0.clone()
+        }
+
+        fn set_clip(&self, text: &str) {
+            self.clip.0.lock().unwrap().0 = Some(text.to_string());
+        }
+
+        fn paste_requests(&self) -> usize {
+            self.clip.0.lock().unwrap().1
+        }
+    }
+
+    fn ch(c: &str) -> Key {
+        Key::Character(c.into())
+    }
+
+    const ACTION: Modifiers = ACTION_MOD;
+    const SHIFT: Modifiers = Modifiers::SHIFT;
+
+    #[test]
+    fn caps_lock_keeps_the_clipboard_letters() {
+        let mut f = Field::new(V);
+        f.select(0, 5);
+        assert!(!f.key(ch("C"), ACTION), "a copy is not an edit");
+        assert_eq!(
+            f.clip().as_deref(),
+            Some("alpha"),
+            "Ctrl+C with Caps Lock copies"
+        );
+        f.select(0, 5);
+        assert!(f.key(ch("X"), ACTION));
+        assert_eq!(f.text(), " beta-gamma delta", "Ctrl+X with Caps Lock cuts");
+        assert!(!f.key(ch("V"), ACTION), "the pasted text comes back later");
+        assert_eq!(
+            f.paste_requests(),
+            1,
+            "Ctrl+V with Caps Lock asks for a paste"
+        );
+        assert_eq!(f.text(), " beta-gamma delta");
+    }
+
+    #[test]
+    fn ctrl_shift_v_pastes_and_ctrl_shift_c_does_nothing() {
+        let mut f = Field::new(V);
+        f.select(5, 5);
+        f.key(ch("V"), ACTION | SHIFT);
+        assert_eq!(f.paste_requests(), 1, "Ctrl+Shift+V asks for a paste");
+        let mut f = Field::new(V);
+        f.set_clip("SENTINEL");
+        f.select(0, 5);
+        assert!(!f.key(ch("C"), ACTION | SHIFT));
+        assert!(!f.key(ch("X"), ACTION | SHIFT));
+        assert_eq!(f.clip().as_deref(), Some("SENTINEL"));
+        assert_eq!(f.text(), V);
+        assert_eq!(f.paste_requests(), 0);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_insert_and_delete_clipboard_keys() {
+        let mut f = Field::new(V);
+        f.set_clip("SENTINEL");
+        f.select(0, 5);
+        f.key(Key::Named(NamedKey::Insert), ACTION);
+        assert_eq!(f.clip().as_deref(), Some("alpha"), "Ctrl+Insert copies");
+        f.select(5, 5);
+        f.key(Key::Named(NamedKey::Insert), SHIFT);
+        assert_eq!(f.paste_requests(), 1, "Shift+Insert asks for a paste");
+        assert_eq!(f.text(), V);
+
+        let mut f = Field::new(V);
+        f.select(0, 5);
+        assert!(f.key(Key::Named(NamedKey::Delete), SHIFT));
+        assert_eq!(
+            (f.text().as_str(), f.clip().as_deref()),
+            (" beta-gamma delta", Some("alpha")),
+            "Shift+Delete cuts"
+        );
+        let mut f = Field::new(V);
+        f.set_clip("SENTINEL");
+        f.select(5, 5);
+        assert!(!f.key(Key::Named(NamedKey::Delete), SHIFT));
+        assert_eq!(
+            (f.text().as_str(), f.clip().as_deref()),
+            (V, Some("SENTINEL")),
+            "with nothing selected it does nothing"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn ctrl_right_lands_on_the_next_word_start() {
+        let ctrl = Modifiers::CONTROL;
+        let mut f = Field::new(V);
+        f.select(0, 0);
+        f.key(Key::Named(NamedKey::ArrowRight), ctrl);
+        assert_eq!(f.sel(), (6, 6), "past the space to beta");
+        f.key(Key::Named(NamedKey::ArrowRight), ctrl);
+        assert_eq!(f.sel(), (10, 10), "the hyphen is a stop");
+        f.key(Key::Named(NamedKey::ArrowRight), ctrl);
+        assert_eq!(f.sel(), (11, 11));
+        f.select(5, 5);
+        f.key(Key::Named(NamedKey::ArrowRight), ctrl);
+        assert_eq!(
+            f.sel(),
+            (6, 6),
+            "from the end of a word, the next word's start"
+        );
+        f.select(0, 0);
+        f.key(Key::Named(NamedKey::ArrowRight), ctrl | SHIFT);
+        assert_eq!(f.sel(), (0, 6), "Ctrl+Shift+Right selects to it");
+        // Ctrl+Left was already Chromium's.
+        f.select(22, 22);
+        f.key(Key::Named(NamedKey::ArrowLeft), ctrl);
+        assert_eq!(f.sel(), (17, 17));
+    }
+
+    #[test]
+    fn single_line_paste_turns_line_breaks_into_spaces() {
+        assert_eq!(single_line_paste("a\nb"), "a b");
+        assert_eq!(single_line_paste("a\r\nb\rc"), "a b c");
+    }
+}
