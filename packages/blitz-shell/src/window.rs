@@ -62,6 +62,7 @@ pub struct WindowConfig<Rend: WindowRenderer> {
     renderer: Rend,
     defer_renderer: bool,
     paint_first: bool,
+    animation_period_floor: Option<std::time::Duration>,
 }
 
 impl<Rend: WindowRenderer> WindowConfig<Rend> {
@@ -80,6 +81,7 @@ impl<Rend: WindowRenderer> WindowConfig<Rend> {
             renderer,
             defer_renderer: false,
             paint_first: false,
+            animation_period_floor: None,
         }
     }
 
@@ -106,6 +108,18 @@ impl<Rend: WindowRenderer> WindowConfig<Rend> {
     /// the frames is.
     pub fn with_paint_first(mut self, paint_first: bool) -> Self {
         self.paint_first = paint_first;
+        self
+    }
+
+    /// Space this window's animation frames at least `floor` apart, even on
+    /// a faster display (polyvox-vrc R-OZO.4). A frame an event or a document
+    /// change asks for still paints at once; only the frames an animation asks
+    /// for next (a CSS fade, smooth scroll) wait out the longer period. A
+    /// desktop overlay over a game paced a 0.3 s caption fade to a 360 Hz
+    /// display, about 108 frames per fade on the GPU the game shares; a 1/60 s
+    /// floor draws about 18. `None` (the default) paces to the display alone.
+    pub fn with_animation_period_floor(mut self, floor: Option<std::time::Duration>) -> Self {
+        self.animation_period_floor = floor;
         self
     }
 }
@@ -149,6 +163,20 @@ pub(crate) fn refresh_period(millihertz: u32) -> Option<std::time::Duration> {
     Some(std::time::Duration::from_secs_f64(
         1000.0 / f64::from(millihertz),
     ))
+}
+
+/// The period an animating window paces its frames to: the display's, raised
+/// to the window's floor (`WindowConfig::with_animation_period_floor`). A floor
+/// alone still paces a window whose display rate is unknown or whose display
+/// pacing is off.
+pub(crate) fn animation_period(
+    display: Option<std::time::Duration>,
+    floor: Option<std::time::Duration>,
+) -> Option<std::time::Duration> {
+    match (display, floor) {
+        (Some(display), Some(floor)) => Some(display.max(floor)),
+        (display, floor) => display.or(floor),
+    }
 }
 
 /// When an animating window's next frame should be asked for: `None` for now
@@ -270,6 +298,8 @@ pub struct View<Rend: WindowRenderer> {
     anim_frame_fired: Option<Instant>,
     /// This window's display refresh period and when it was read.
     frame_period: Option<(Instant, Option<std::time::Duration>)>,
+    /// [`WindowConfig::with_animation_period_floor`].
+    animation_period_floor: Option<std::time::Duration>,
 
     #[cfg(target_arch = "wasm32")]
     pending_resize: Option<PhysicalSize<u32>>,
@@ -421,6 +451,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             anim_frame_due: None,
             anim_frame_fired: None,
             frame_period: None,
+            animation_period_floor: config.animation_period_floor,
             #[cfg(feature = "accessibility")]
             accessibility,
 
@@ -901,14 +932,16 @@ impl<Rend: WindowRenderer> View<Rend> {
         period
     }
 
-    /// Ask for an animation's next frame, one display period after the frame
-    /// that started at `frame_start` (polyvox-vrc R-OMQ.1).
+    /// Ask for an animation's next frame, one display period (or the
+    /// window's floor, if longer) after the frame that started at
+    /// `frame_start` (polyvox-vrc R-OMQ.1, R-OZO.4).
     fn request_animation_frame(&mut self, frame_start: Instant, fired_due: Option<Instant>) {
-        let period = if frame_pacing_enabled() {
+        let display = if frame_pacing_enabled() {
             self.display_period()
         } else {
             None
         };
+        let period = animation_period(display, self.animation_period_floor);
         let anchor = pacing_anchor(frame_start, fired_due, period);
         match next_animation_frame(anchor, Instant::now(), period) {
             None => self.request_redraw(),
@@ -1491,7 +1524,7 @@ impl<Rend: WindowRenderer> View<Rend> {
 
 #[cfg(test)]
 mod frame_pacing_tests {
-    use super::{next_animation_frame, pacing_anchor, refresh_period};
+    use super::{animation_period, next_animation_frame, pacing_anchor, refresh_period};
     use std::time::Duration;
     use web_time::Instant;
 
@@ -1504,6 +1537,23 @@ mod frame_pacing_tests {
         assert_eq!(refresh_period(0), None);
         assert_eq!(refresh_period(19_999), None);
         assert_eq!(refresh_period(1_000_001), None);
+    }
+
+    #[test]
+    fn a_floor_slows_a_fast_display_and_never_speeds_a_slow_one() {
+        let p360 = refresh_period(360_000);
+        let p30 = refresh_period(30_000);
+        let floor = Some(Duration::from_secs(1) / 60);
+        assert_eq!(animation_period(p360, floor), floor);
+        assert_eq!(animation_period(p30, floor), p30);
+        assert_eq!(animation_period(p360, None), p360);
+        // No known display rate, or display pacing off: the floor alone.
+        assert_eq!(animation_period(None, floor), floor);
+        assert_eq!(animation_period(None, None), None);
+        // A 0.3 s fade at 360 Hz asks for about 108 frames; at the floor, 18.
+        let frames = |p: Option<Duration>| (0.3 / p.unwrap().as_secs_f64()).round() as u32;
+        assert_eq!(frames(p360), 108);
+        assert_eq!(frames(animation_period(p360, floor)), 18);
     }
 
     #[test]
