@@ -1196,8 +1196,26 @@ impl BlitzKeyEvent {
             Key::Character(_) => !self
                 .modifiers
                 .intersects(Modifiers::CONTROL | Modifiers::META),
+            // polyvox R-OMY.12: a character typed with SendInput's KEYEVENTF_UNICODE
+            // arrives as VK_PACKET, which winit reports as `Unidentified` with the
+            // character only in `text` (its WM_CHAR). Every other text field on
+            // Windows takes it, so it gets a keypress too.
+            Key::Named(NamedKey::Unidentified) => {
+                self.packet_text().is_some()
+                    && !self
+                        .modifiers
+                        .intersects(Modifiers::CONTROL | Modifiers::META | Modifiers::SUPER)
+            }
             _ => false,
         }
+    }
+
+    /// polyvox R-OMY.12: the text an `Unidentified` key carries, when it is a
+    /// typed character and not a control character.
+    pub fn packet_text(&self) -> Option<&str> {
+        self.text
+            .as_deref()
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
     }
 
     /// The legacy `charCode` of a `keypress` event with this data
@@ -1209,6 +1227,10 @@ impl BlitzKeyEvent {
                 Some(c) => c as u32,
                 None => 0,
             },
+            Key::Named(NamedKey::Unidentified) => self
+                .packet_text()
+                .and_then(|s| s.chars().next())
+                .map_or(0, |c| c as u32),
             _ => 0,
         }
     }
@@ -1319,4 +1341,55 @@ pub enum BlitzImeEvent {
     /// also stop issuing IME related requests like `Window::set_ime_cursor_area` and clear
     /// pending preedit text.
     Disabled,
+}
+
+#[cfg(test)]
+mod packet_keypress_tests {
+    //! polyvox R-OMY.12 on upstream's keypress model: a SendInput VK_PACKET
+    //! character (winit's `Unidentified` key with the character in `text`)
+    //! generates a keypress whose default action types it.
+    use super::*;
+
+    fn key(key: Key, text: Option<&str>, modifiers: Modifiers) -> BlitzKeyEvent {
+        BlitzKeyEvent {
+            key,
+            code: Code::Unidentified,
+            modifiers,
+            location: Location::Standard,
+            is_auto_repeating: false,
+            is_composing: false,
+            state: KeyState::Pressed,
+            text: text.map(SmolStr::new),
+        }
+    }
+
+    const PACKET: Key = Key::Named(NamedKey::Unidentified);
+
+    #[test]
+    fn a_packet_character_generates_a_keypress_with_its_char_code() {
+        let e = key(PACKET, Some("é"), Modifiers::empty());
+        assert!(e.generates_keypress());
+        assert_eq!(e.packet_text(), Some("é"));
+        assert_eq!(e.char_code(), 'é' as u32);
+    }
+
+    #[test]
+    fn no_keypress_without_text_for_control_text_or_under_a_shortcut() {
+        assert!(!key(PACKET, None, Modifiers::empty()).generates_keypress());
+        assert!(!key(PACKET, Some(""), Modifiers::empty()).generates_keypress());
+        assert!(!key(PACKET, Some("\r"), Modifiers::empty()).generates_keypress());
+        for m in [Modifiers::CONTROL, Modifiers::META, Modifiers::SUPER] {
+            assert!(!key(PACKET, Some("a"), m).generates_keypress(), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn a_composing_or_released_packet_key_generates_none() {
+        let mut e = key(PACKET, Some("a"), Modifiers::empty());
+        e.is_composing = true;
+        assert!(!e.generates_keypress());
+        let mut e = key(PACKET, Some("a"), Modifiers::empty());
+        e.state = KeyState::Released;
+        assert!(!e.generates_keypress());
+    }
 }

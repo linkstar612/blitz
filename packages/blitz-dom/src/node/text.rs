@@ -293,7 +293,7 @@ impl TextInputData {
         event: BlitzKeyEvent,
     ) -> Option<GeneratedTextInputEvent> {
         let mut driver = self.editor.driver(font_ctx, layout_ctx);
-        match event.key {
+        match &event.key {
             Key::Named(NamedKey::Enter) if self.is_multiline => {
                 driver.insert_or_replace_selection("\n")
             }
@@ -302,7 +302,21 @@ impl TextInputData {
             }
             Key::Named(NamedKey::Enter) => return Some(GeneratedTextInputEvent::Submit),
             Key::Character(c) if c == "\n" => return Some(GeneratedTextInputEvent::Submit),
-            Key::Character(c) => driver.insert_or_replace_selection(&c),
+            Key::Character(c) => {
+                // polyvox: a typed character can need a face the field has not
+                // loaded yet (text_demand.rs).
+                blitz_traits::text_demand::demand(c);
+                driver.insert_or_replace_selection(c)
+            }
+            // polyvox R-OMY.12: SendInput's VK_PACKET character, carried in
+            // `text` (see BlitzKeyEvent::generates_keypress).
+            Key::Named(NamedKey::Unidentified) => match event.packet_text() {
+                Some(s) => {
+                    blitz_traits::text_demand::demand(s);
+                    driver.insert_or_replace_selection(s)
+                }
+                None => return None,
+            },
             _ => return None,
         }
         Some(GeneratedTextInputEvent::Input)
