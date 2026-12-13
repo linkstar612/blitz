@@ -37,6 +37,12 @@ static PARALLEL_TRAVERSAL_LOCK: Mutex<()> = Mutex::new(());
 impl crate::document::BaseDocument {
     pub fn resolve_stylist(&mut self, now: f64) {
         style::thread_state::enter(ThreadState::LAYOUT);
+        // polyvox R-OJN.4: a new flush, so no cached `:lang()` walk survives.
+        super::dom::start_lang_generation();
+
+        // The stylesheet invalidation below reads old classes and ids from every
+        // snapshot without checking `has_attrs()` (polyvox R-OJS.1).
+        self.fill_state_only_snapshot_attrs();
 
         let guard = &self.guard;
         let guards = StylesheetGuards {
@@ -133,6 +139,9 @@ impl crate::document::BaseDocument {
         }
 
         style::thread_state::enter(ThreadState::LAYOUT);
+        // polyvox R-OJN.4: this runs between flushes, after attributes may have
+        // changed, so it must not reuse the last flush's cached `:lang()` walk.
+        super::dom::start_lang_generation();
 
         let guard = &self.guard;
         let guards = StylesheetGuards {
@@ -210,6 +219,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
         note_child: F,
     ) {
         if let Some(el) = node.as_element() {
+            blitz_traits::frame_trace::count(blitz_traits::frame_trace::Count::Restyled, 1);
             // let mut data = el.mutate_data().unwrap();
             let mut data = unsafe { el.ensure_data() };
             let was_displayed =
