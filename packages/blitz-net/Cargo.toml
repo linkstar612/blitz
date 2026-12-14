@@ -40,3 +40,8 @@ tracing = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = { workspace = true }
+
+[dev-dependencies]
+# polyvox R-OHA.17: reqwest is built with `rustls-no-provider`, so the tests
+# install ring as the process-default provider, as the embedding app does.
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }

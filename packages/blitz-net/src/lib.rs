@@ -486,6 +486,13 @@ mod tests {
     }
 
     fn fetch(url: &str) -> Result<Bytes, String> {
+        // polyvox R-OHA.17: reqwest is built with `rustls-no-provider`; the embedding app
+        // installs ring before it builds a client, so the tests do the same. `Err` means a
+        // provider is already the default.
+        static CRYPTO_PROVIDER: std::sync::Once = std::sync::Once::new();
+        CRYPTO_PROVIDER.call_once(|| {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
