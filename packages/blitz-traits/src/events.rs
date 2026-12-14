@@ -1204,7 +1204,7 @@ impl BlitzKeyEvent {
                 self.packet_text().is_some()
                     && !self
                         .modifiers
-                        .intersects(Modifiers::CONTROL | Modifiers::META | Modifiers::SUPER)
+                        .intersects(Modifiers::CONTROL | Modifiers::META)
             }
             _ => false,
         }
@@ -1378,7 +1378,7 @@ mod packet_keypress_tests {
         assert!(!key(PACKET, None, Modifiers::empty()).generates_keypress());
         assert!(!key(PACKET, Some(""), Modifiers::empty()).generates_keypress());
         assert!(!key(PACKET, Some("\r"), Modifiers::empty()).generates_keypress());
-        for m in [Modifiers::CONTROL, Modifiers::META, Modifiers::SUPER] {
+        for m in [Modifiers::CONTROL, Modifiers::META] {
             assert!(!key(PACKET, Some("a"), m).generates_keypress(), "{m:?}");
         }
     }

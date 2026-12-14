@@ -260,10 +260,11 @@ pub enum DocumentEvent {
 pub const UNUSED_IMAGE_BUDGET_BYTES: usize = 32 << 20;
 
 /// POLYVOX PATCH (R-OMW.1): an image in [`BaseDocument`]'s image cache, with
-/// the cache clock of its last use.
+/// the cache clock of its last use. The tick is atomic so the cache map is
+/// `Sync`: usvg's image resolver, which reads it, must be `Send + Sync`.
 pub(crate) struct CachedImage {
     pub(crate) image: ImageData,
-    pub(crate) last_used: Cell<u64>,
+    pub(crate) last_used: std::sync::atomic::AtomicU64,
 }
 
 impl CachedImage {
@@ -271,7 +272,8 @@ impl CachedImage {
     pub(crate) fn hit(&self, clock: &Cell<u64>) -> &ImageData {
         let now = clock.get() + 1;
         clock.set(now);
-        self.last_used.set(now);
+        self.last_used
+            .store(now, std::sync::atomic::Ordering::Relaxed);
         &self.image
     }
 
@@ -1896,7 +1898,7 @@ impl BaseDocument {
             request_url.to_string(),
             CachedImage {
                 image: image.clone(),
-                last_used: Cell::new(now),
+                last_used: std::sync::atomic::AtomicU64::new(now),
             },
         );
 
@@ -1950,7 +1952,12 @@ impl BaseDocument {
             .image_cache
             .iter()
             .filter(|(_, cached)| cached.unused())
-            .map(|(url, cached)| (cached.last_used.get(), cached.bytes(url)))
+            .map(|(url, cached)| {
+                (
+                    cached.last_used.load(std::sync::atomic::Ordering::Relaxed),
+                    cached.bytes(url),
+                )
+            })
             .collect();
         if unused.iter().map(|(_, bytes)| bytes).sum::<usize>() <= UNUSED_IMAGE_BUDGET_BYTES {
             return;
@@ -1966,8 +1973,10 @@ impl BaseDocument {
             }
             kept += bytes;
         }
-        self.image_cache
-            .retain(|_, cached| !(cached.unused() && cached.last_used.get() <= cutoff));
+        self.image_cache.retain(|_, cached| {
+            !(cached.unused()
+                && cached.last_used.load(std::sync::atomic::Ordering::Relaxed) <= cutoff)
+        });
     }
 
     /// POLYVOX PATCH (R-OMW.1): the number of cached images and the bytes they
