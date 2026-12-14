@@ -193,8 +193,9 @@ mod tests {
             23..TEXT.len(),
         );
         let mut layout = b.build(TEXT);
+        // parley 0.14: the alignment is stored and applied at line breaking.
+        layout.set_alignment(Alignment::Center, AlignmentOptions::default());
         layout.break_all_lines(Some(301.3));
-        layout.align(Alignment::Center, AlignmentOptions::default());
         Some(layout)
     }
 

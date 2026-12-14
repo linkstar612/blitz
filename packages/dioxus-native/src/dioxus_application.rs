@@ -401,7 +401,7 @@ impl ApplicationHandler for DioxusNativeApplication {
         // `VirtualDom::rebuild` appends the root a second time.
         let mut configs: Vec<WindowConfig<DioxusNativeWindowRenderer>> = Vec::new();
         configs.extend(self.pending_window.take());
-        configs.extend(self.inner.pending_windows.drain(..));
+        configs.append(&mut self.inner.pending_windows);
 
         for config in configs {
             self.init_window(config, event_loop);
