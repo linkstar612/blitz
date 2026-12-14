@@ -11,7 +11,7 @@ use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::{
     events::{
         BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, KeyState, MouseEventButton,
-        MouseEventButtons, Point, PointerCoords, PointerDetails, UiEvent,
+        MouseEventButtons, Point, PointerCoords, PointerDetails, UiEvent, UiEventData,
     },
     shell::{ColorScheme, Viewport},
 };
@@ -49,7 +49,7 @@ fn doc(html: &str) -> HtmlDocument {
             ..Default::default()
         },
     );
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     doc
 }
 
@@ -112,22 +112,29 @@ fn select_phrase(doc: &mut HtmlDocument) -> (String, (f32, f32)) {
 fn right_click(doc: &mut HtmlDocument, x: f32, y: f32, jiggle: f32) {
     let sec = MouseEventButton::Secondary;
     let held = MouseEventButtons::from(sec);
-    doc.handle_ui_event(UiEvent::PointerMove(pointer(
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(pointer(
         x,
         y,
         sec,
         MouseEventButtons::None,
-    )));
-    doc.handle_ui_event(UiEvent::PointerDown(pointer(x, y, sec, held)));
+    ))));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(pointer(
+        x, y, sec, held,
+    ))));
     if jiggle != 0.0 {
-        doc.handle_ui_event(UiEvent::PointerMove(pointer(x + jiggle, y, sec, held)));
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(pointer(
+            x + jiggle,
+            y,
+            sec,
+            held,
+        ))));
     }
-    doc.handle_ui_event(UiEvent::PointerUp(pointer(
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(pointer(
         x + jiggle,
         y,
         sec,
         MouseEventButtons::None,
-    )));
+    ))));
 }
 
 fn selected(doc: &HtmlDocument) -> String {
@@ -175,23 +182,23 @@ fn a_left_press_inside_the_selection_still_collapses_it() {
     let mut doc = doc(PAGE);
     let (_, inside) = select_phrase(&mut doc);
     let main = MouseEventButton::Main;
-    doc.handle_ui_event(UiEvent::PointerDown(pointer(
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(pointer(
         inside.0,
         inside.1,
         main,
         main.into(),
-    )));
-    doc.handle_ui_event(UiEvent::PointerUp(pointer(
+    ))));
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(pointer(
         inside.0,
         inside.1,
         main,
         MouseEventButtons::None,
-    )));
+    ))));
     assert_eq!(selected(&doc), "");
 }
 
 fn ctrl_a() -> UiEvent {
-    UiEvent::KeyDown(BlitzKeyEvent {
+    UiEvent::untimed(UiEventData::KeyDown(BlitzKeyEvent {
         key: Key::Character("a".into()),
         code: Code::KeyA,
         modifiers: Modifiers::CONTROL,
@@ -200,7 +207,7 @@ fn ctrl_a() -> UiEvent {
         is_composing: false,
         state: KeyState::Pressed,
         text: None,
-    })
+    }))
 }
 
 #[test]

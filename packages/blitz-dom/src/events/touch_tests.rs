@@ -9,7 +9,7 @@ use std::sync::Arc;
 use atomic_refcell::AtomicRefCell;
 use blitz_traits::events::{
     BlitzPointerEvent, BlitzPointerId, DomEvent, DomEventData, EventState, MouseEventButton,
-    MouseEventButtons, PointerCoords, PointerDetails, UiEvent,
+    MouseEventButtons, PointerCoords, PointerDetails, UiEvent, UiEventData,
 };
 use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::{ColorScheme, Viewport};
@@ -58,7 +58,9 @@ fn make_doc(pinned: bool) -> (BaseDocument, Vec<NodeId>) {
         ..Default::default()
     });
     // No user agent sheet is loaded here, so every element is inline.
-    doc.add_user_agent_stylesheet("html, body, div { display: block; }");
+    doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(
+        "html, body, div { display: block; }",
+    ));
     let root_id = doc.root_node().id;
     let style = |value: &str| Attribute {
         name: qual_name!("style"),
@@ -86,7 +88,7 @@ fn make_doc(pinned: bool) -> (BaseDocument, Vec<NodeId>) {
     mutator.append_children(root_id, &[html]);
     drop(mutator);
 
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     (doc, rows)
 }
 
@@ -143,9 +145,13 @@ fn down(
     let ev = t.event(id, x, y, 0.0);
     if id != BlitzPointerId::MOUSE {
         t.active.borrow_mut().push(ev.clone());
-        drive(doc, clicks, UiEvent::PointerMove(ev.clone()));
+        drive(
+            doc,
+            clicks,
+            UiEvent::untimed(UiEventData::PointerMove(ev.clone())),
+        );
     }
-    drive(doc, clicks, UiEvent::PointerDown(ev));
+    drive(doc, clicks, UiEvent::untimed(UiEventData::PointerDown(ev)));
 }
 
 fn move_to(
@@ -160,7 +166,7 @@ fn move_to(
     drive(
         doc,
         clicks,
-        UiEvent::PointerMove(t.event(id, x, y, scroll_y)),
+        UiEvent::untimed(UiEventData::PointerMove(t.event(id, x, y, scroll_y))),
     );
 }
 
@@ -175,10 +181,18 @@ fn up(
     // The shell XORs the button out of its mask on every release.
     t.buttons ^= MouseEventButtons::Primary;
     if id != BlitzPointerId::MOUSE {
-        drive(doc, clicks, UiEvent::PointerMove(t.event(id, x, y, 0.0)));
+        drive(
+            doc,
+            clicks,
+            UiEvent::untimed(UiEventData::PointerMove(t.event(id, x, y, 0.0))),
+        );
         t.active.borrow_mut().retain(|p| p.id != id);
     }
-    drive(doc, clicks, UiEvent::PointerUp(t.event(id, x, y, 0.0)));
+    drive(
+        doc,
+        clicks,
+        UiEvent::untimed(UiEventData::PointerUp(t.event(id, x, y, 0.0))),
+    );
 }
 
 const F1: BlitzPointerId = BlitzPointerId::finger(1);
@@ -227,7 +241,7 @@ fn a_press_that_stops_a_fling_clicks_nothing() {
     let (mut clicks, mut t) = (Vec::new(), Touch::new());
     doc.scroll_animation = ScrollAnimationState::Fling(FlingState {
         target: rows[0],
-        last_seen_time: 0.0,
+        last_seen_time: blitz_traits::time::Timestamp::ZERO,
         x_velocity: 0.0,
         y_velocity: 2.0,
     });
@@ -291,10 +305,18 @@ fn a_finger_lift_clears_hover() {
         ev.is_primary = false;
         ev
     };
-    drive(&mut doc, &mut clicks, UiEvent::PointerMove(ev.clone()));
+    drive(
+        &mut doc,
+        &mut clicks,
+        UiEvent::untimed(UiEventData::PointerMove(ev.clone())),
+    );
     assert!(doc.get_hover_node_id().is_some());
     t.active.borrow_mut().clear();
-    drive(&mut doc, &mut clicks, UiEvent::PointerUp(ev));
+    drive(
+        &mut doc,
+        &mut clicks,
+        UiEvent::untimed(UiEventData::PointerUp(ev)),
+    );
     assert_eq!(doc.get_hover_node_id(), None);
 }
 
@@ -361,14 +383,14 @@ fn drag_rows(
     ENTERS.with(|l| l.borrow_mut().clear());
     LEAVES.with(|l| l.borrow_mut().clear());
     down(doc, &mut clicks, &mut t, F1, 50.0, y0);
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     for i in 1..=6 {
         let y = y0 + (y1 - y0) * i as f32 / 6.0;
         move_to(doc, &mut clicks, &t, F1, 50.0, y, 0.0);
-        doc.resolve(0.0);
+        doc.resolve_at_frame_time();
     }
     up(doc, &mut clicks, &mut t, F1, 50.0, y1);
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     assert!(clicks.is_empty(), "the drag clicked {clicks:?}");
     assert_eq!(doc.get_hover_node_id(), None, "hover outlived the lift");
     (

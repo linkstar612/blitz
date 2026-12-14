@@ -11,7 +11,7 @@ use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::{
     events::{
         BlitzKeyEvent, BlitzPointerEvent, BlitzPointerId, KeyState, MouseEventButton,
-        MouseEventButtons, PointerCoords, PointerDetails, UiEvent,
+        MouseEventButtons, PointerCoords, PointerDetails, UiEvent, UiEventData,
     },
     shell::{ColorScheme, Viewport},
 };
@@ -38,29 +38,31 @@ fn doc(html: &str) -> HtmlDocument {
             ..Default::default()
         },
     );
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     doc
 }
 
 fn hover(doc: &mut HtmlDocument, x: f32, y: f32) -> Option<CursorIcon> {
-    doc.handle_ui_event(UiEvent::PointerMove(BlitzPointerEvent {
-        id: BlitzPointerId::MOUSE,
-        is_primary: true,
-        coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(
+        BlitzPointerEvent {
+            id: BlitzPointerId::MOUSE,
+            is_primary: true,
+            coords: PointerCoords {
+                page_x: x,
+                page_y: y,
+                screen_x: x,
+                screen_y: y,
+                client_x: x,
+                client_y: y,
+            },
+            button: MouseEventButton::Main,
+            buttons: MouseEventButtons::None,
+            mods: Default::default(),
+            details: PointerDetails::default(),
+            element: Default::default(),
+            active_pointers: Default::default(),
         },
-        button: MouseEventButton::Main,
-        buttons: MouseEventButtons::None,
-        mods: Default::default(),
-        details: PointerDetails::default(),
-        element: Default::default(),
-        active_pointers: Default::default(),
-    }));
+    )));
     doc.get_cursor()
 }
 
@@ -112,7 +114,7 @@ fn a_text_field_shows_the_i_beam() {
 }
 
 fn ctrl_a() -> UiEvent {
-    UiEvent::KeyDown(BlitzKeyEvent {
+    UiEvent::untimed(UiEventData::KeyDown(BlitzKeyEvent {
         key: Key::Character("a".into()),
         code: Code::KeyA,
         modifiers: Modifiers::CONTROL,
@@ -121,7 +123,7 @@ fn ctrl_a() -> UiEvent {
         is_composing: false,
         state: KeyState::Pressed,
         text: None,
-    })
+    }))
 }
 
 fn field_selection(doc: &HtmlDocument, id: blitz_dom::NodeId) -> String {

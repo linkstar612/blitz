@@ -127,12 +127,12 @@ fn a_mounted_element_dropped_in_its_own_batch_does_not_panic() {
         },
     );
     doc.initial_build();
-    doc.inner_mut().resolve(0.0);
+    doc.inner_mut().resolve_at_frame_time();
 
     // The ticker spawned at the build is first polled in this batch.
     doc.vdom.in_runtime(|| *STAGE.write() = 1);
     doc.poll(None);
-    doc.inner_mut().resolve(0.0);
+    doc.inner_mut().resolve_at_frame_time();
 
     let stage = doc.vdom.in_runtime(|| *STAGE.peek());
     assert_eq!(

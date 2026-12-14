@@ -104,13 +104,13 @@ fn build(case: &Case) -> Built {
             ..Default::default()
         },
     );
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     let list = doc.query_selector("#list").unwrap().expect("list");
     let rows = (0..ROWS)
         .map(|i| doc.query_selector(&format!("#r{i}")).unwrap().expect("row"))
         .collect();
     doc.scroll_to(list, 0.0, case.scroll, ScrollBehavior::Instant);
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     Built { doc, list, rows }
 }
 

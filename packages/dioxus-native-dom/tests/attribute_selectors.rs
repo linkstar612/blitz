@@ -63,10 +63,10 @@ fn an_attribute_selector_matches_a_dioxus_attribute() {
 fn a_killed_animation_leaves_the_document_idle() {
     let mut doc = built();
     let mut inner = doc.inner_mut();
-    let mut t = 0.0;
+    let mut t = inner.time_origin();
     for _ in 0..3 {
-        inner.resolve(t);
-        t += 0.016;
+        inner.resolve_frame(t);
+        t += std::time::Duration::from_millis(16);
     }
     assert!(
         !inner.is_animating(),

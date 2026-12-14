@@ -4454,7 +4454,7 @@ mod hover_invalidation_tests {
             let mut mutator = doc.mutate();
             mutator.set_attribute(div, qual_name!("class"), "card");
         }
-        doc.resolve(0.0);
+        doc.resolve_at_frame_time();
         let initial_color = text_color(&doc, span);
 
         // Hover the div: this takes state-only snapshots of the div and its
@@ -4470,7 +4470,7 @@ mod hover_invalidation_tests {
             mutator.append_children(style_el, &[css]);
             mutator.append_children(body, &[style_el]);
         }
-        doc.resolve(0.0);
+        doc.resolve_at_frame_time();
 
         assert_ne!(
             text_color(&doc, span),

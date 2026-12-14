@@ -15,7 +15,9 @@ fn make_doc() -> (BaseDocument, NodeId, NodeId, Vec<NodeId>) {
         viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
         ..Default::default()
     });
-    doc.add_user_agent_stylesheet("html, body, div { display: block; }");
+    doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(
+        "html, body, div { display: block; }",
+    ));
     let root_id = doc.root_node().id;
     let style = |value: &str| Attribute {
         name: qual_name!("style"),
@@ -37,7 +39,7 @@ fn make_doc() -> (BaseDocument, NodeId, NodeId, Vec<NodeId>) {
     mutator.append_children(html, &[body]);
     mutator.append_children(root_id, &[html]);
     drop(mutator);
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     (doc, toolbar, list, rows)
 }
 
@@ -53,8 +55,8 @@ fn a_scrolled_list_leaves_the_toolbar_above_it_alone() {
         Some(toolbar),
         "unscrolled, the toolbar is hit"
     );
-    doc.scroll_node_by(list, 0.0, -200.0, |_| {});
-    doc.resolve(0.0);
+    doc.scroll_node_by(list, 0.0, -200.0);
+    doc.resolve_at_frame_time();
     assert!(
         doc.get_node(list).unwrap().scroll_offset().y > 0.0,
         "the list scrolled"
@@ -75,8 +77,8 @@ fn a_scrolled_list_leaves_the_toolbar_above_it_alone() {
 #[test]
 fn a_scrolled_list_takes_no_press_below_its_box() {
     let (mut doc, _toolbar, list, rows) = make_doc();
-    doc.scroll_node_by(list, 0.0, -40.0, |_| {});
-    doc.resolve(0.0);
+    doc.scroll_node_by(list, 0.0, -40.0);
+    doc.resolve_at_frame_time();
     // Below the list's 140 px bottom there is nothing but the body.
     let below = hit(&doc, 150.0, 200.0);
     assert!(

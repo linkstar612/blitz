@@ -46,7 +46,7 @@ fn app() -> Element {
 fn rerender(doc: &mut DioxusDocument) {
     doc.vdom.mark_dirty(ScopeId::APP);
     doc.poll(None);
-    doc.inner_mut().resolve(0.0);
+    doc.inner_mut().resolve_at_frame_time();
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn churning_renders_keep_the_node_count_flat() {
         },
     );
     doc.initial_build();
-    doc.inner_mut().resolve(0.0);
+    doc.inner_mut().resolve_at_frame_time();
     for _ in 0..20 {
         rerender(&mut doc);
     }

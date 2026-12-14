@@ -11,7 +11,7 @@ use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::{
     events::{
         BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, PointerCoords,
-        PointerDetails, UiEvent,
+        PointerDetails, UiEvent, UiEventData,
     },
     shell::{ColorScheme, ShellProvider, Viewport},
 };
@@ -68,7 +68,7 @@ fn mounted(probe: Probe, shell: Arc<CountingShell>) -> HtmlDocument {
         .unwrap()
         .expect("#widget not found");
     doc.mutate().set_custom_widget(node_id, Box::new(probe));
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     doc
 }
 
@@ -83,24 +83,26 @@ fn probe(animating: bool, cursor: Option<CursorIcon>) -> (Probe, Arc<AtomicUsize
 }
 
 fn pointer_move(doc: &mut HtmlDocument, x: f32, y: f32) {
-    doc.handle_ui_event(UiEvent::PointerMove(BlitzPointerEvent {
-        id: BlitzPointerId::MOUSE,
-        is_primary: true,
-        coords: PointerCoords {
-            page_x: x,
-            page_y: y,
-            screen_x: x,
-            screen_y: y,
-            client_x: x,
-            client_y: y,
+    doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(
+        BlitzPointerEvent {
+            id: BlitzPointerId::MOUSE,
+            is_primary: true,
+            coords: PointerCoords {
+                page_x: x,
+                page_y: y,
+                screen_x: x,
+                screen_y: y,
+                client_x: x,
+                client_y: y,
+            },
+            button: MouseEventButton::Main,
+            buttons: MouseEventButtons::None,
+            mods: Default::default(),
+            details: PointerDetails::default(),
+            element: Default::default(),
+            active_pointers: Default::default(),
         },
-        button: MouseEventButton::Main,
-        buttons: MouseEventButtons::None,
-        mods: Default::default(),
-        details: PointerDetails::default(),
-        element: Default::default(),
-        active_pointers: Default::default(),
-    }));
+    )));
 }
 
 #[test]

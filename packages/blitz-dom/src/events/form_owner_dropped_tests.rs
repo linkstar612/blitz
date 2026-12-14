@@ -23,7 +23,7 @@ fn a_control_dropped_before_the_flush_does_not_panic() {
     mutator.append_children(html, &[body]);
     mutator.append_children(root_id, &[html]);
     drop(mutator);
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
 
     // One batch: the new page arrives with a text field, then is swapped out.
     let mut mutator = doc.mutate();
@@ -35,5 +35,5 @@ fn a_control_dropped_before_the_flush_does_not_panic() {
     mutator.remove_and_drop_node(page);
     drop(mutator);
 
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
 }

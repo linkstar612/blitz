@@ -893,6 +893,7 @@ mod lang_pseudo_class_tests {
     use crate::{Attribute, BaseDocument, DocumentConfig, UserAgentStylesheet, qual_name};
     use blitz_traits::node_id::NodeId;
     use blitz_traits::shell::{ColorScheme, Viewport};
+    use stylo_taffy::CopyStyleGetters;
 
     const SHEET: &str = "span { color: rgb(0, 0, 0); } \
         span:lang(ja) { color: rgb(255, 0, 0); } \

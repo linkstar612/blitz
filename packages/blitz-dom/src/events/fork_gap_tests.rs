@@ -2,14 +2,18 @@
 //! each: accessibility names and states, scroll anchoring, double and triple
 //! click over page text, and scrollbar track paging.
 
-use blitz_traits::events::MouseEventButton;
+use blitz_traits::events::{
+    BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, Point, PointerCoords,
+    PointerDetails,
+};
 use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::{ColorScheme, Viewport};
+use blitz_traits::time::Timestamp;
 use keyboard_types::Modifiers;
 
 use crate::{Attribute, BaseDocument, DocumentConfig, qual_name};
 
-use super::handle_pointerdown;
+use super::{handle_pointerdown, record_pointerdown};
 
 fn attr(name: markup5ever::QualName, value: &str) -> Attribute {
     Attribute {
@@ -30,7 +34,9 @@ fn make_doc(
         viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
         ..Default::default()
     });
-    doc.add_user_agent_stylesheet("html, body, div { display: block; }");
+    doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(
+        "html, body, div { display: block; }",
+    ));
     let root_id = doc.root_node().id;
     let mut mutator = doc.mutate();
     let html = mutator.create_element(qual_name!("html"), vec![]);
@@ -40,7 +46,7 @@ fn make_doc(
     mutator.append_children(html, &[body]);
     mutator.append_children(root_id, &[html]);
     drop(mutator);
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     (doc, nodes)
 }
 
@@ -61,15 +67,27 @@ fn make_list() -> (BaseDocument, Vec<NodeId>) {
 
 fn press(doc: &mut BaseDocument, x: f32, y: f32) {
     let target = doc.hit(x, y).map_or(doc.root_element().id, |h| h.node_id);
-    handle_pointerdown(
-        doc,
-        target,
-        x,
-        y,
-        MouseEventButton::Main,
-        Modifiers::empty(),
-        &mut |_| {},
-    );
+    let event = BlitzPointerEvent {
+        id: BlitzPointerId::MOUSE,
+        is_primary: true,
+        coords: PointerCoords {
+            page_x: x,
+            page_y: y,
+            screen_x: x,
+            screen_y: y,
+            client_x: x,
+            client_y: y,
+        },
+        button: MouseEventButton::Main,
+        buttons: MouseEventButtons::Primary,
+        mods: Modifiers::empty(),
+        details: PointerDetails::default(),
+        element: Point::default(),
+        active_pointers: Default::default(),
+    };
+    // The driver records the press (click count) before handling it.
+    record_pointerdown(doc, &event, Timestamp::ZERO);
+    handle_pointerdown(doc, target, &event, Timestamp::ZERO);
 }
 
 // (11) accessibility names and states
@@ -154,14 +172,14 @@ fn aria_names_and_states_reach_the_accessibility_tree() {
 fn content_growing_above_the_view_keeps_the_view_on_its_rows() {
     let (mut doc, nodes) = make_list();
     let list = nodes[0];
-    doc.scroll_node_by(list, 0.0, -120.0, |_| {});
-    doc.resolve(0.0);
+    doc.scroll_node_by(list, 0.0, -120.0);
+    doc.resolve_at_frame_time();
     assert_eq!(doc.get_node(list).unwrap().scroll_offset().y, 120.0);
 
     // Row 0 sits above the view; growing it by 60 px moves every row below.
     doc.mutate()
         .set_attribute(nodes[1], qual_name!("style"), "height:100px");
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     assert_eq!(
         doc.get_node(list).unwrap().scroll_offset().y,
         180.0,
@@ -171,7 +189,7 @@ fn content_growing_above_the_view_keeps_the_view_on_its_rows() {
     // Shrinking it back moves the offset back.
     doc.mutate()
         .set_attribute(nodes[1], qual_name!("style"), "height:40px");
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     assert_eq!(doc.get_node(list).unwrap().scroll_offset().y, 120.0);
 }
 
@@ -181,7 +199,7 @@ fn an_unscrolled_list_is_not_anchored() {
     let list = nodes[0];
     doc.mutate()
         .set_attribute(nodes[1], qual_name!("style"), "height:100px");
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     assert_eq!(doc.get_node(list).unwrap().scroll_offset().y, 0.0);
 }
 
@@ -189,11 +207,11 @@ fn an_unscrolled_list_is_not_anchored() {
 fn content_growing_below_the_anchor_leaves_the_offset_alone() {
     let (mut doc, nodes) = make_list();
     let list = nodes[0];
-    doc.scroll_node_by(list, 0.0, -120.0, |_| {});
-    doc.resolve(0.0);
+    doc.scroll_node_by(list, 0.0, -120.0);
+    doc.resolve_at_frame_time();
     doc.mutate()
         .set_attribute(nodes[9], qual_name!("style"), "height:100px");
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     assert_eq!(doc.get_node(list).unwrap().scroll_offset().y, 120.0);
 }
 
@@ -262,7 +280,7 @@ fn a_press_on_the_track_pages_the_scroller_toward_it() {
         "its release clicks nothing"
     );
     doc.drag_mode = super::DragMode::None;
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
 
     press(&mut doc, 293.0, 2.0);
     assert_eq!(

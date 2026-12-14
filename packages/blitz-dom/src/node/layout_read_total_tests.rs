@@ -20,7 +20,9 @@ fn make_doc() -> (BaseDocument, NodeId, NodeId, NodeId, NodeId) {
         viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
         ..Default::default()
     });
-    doc.add_user_agent_stylesheet("html, body, div { display: block; }");
+    doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(
+        "html, body, div { display: block; }",
+    ));
     let root_id = doc.root_node().id;
     let style = |value: &str| Attribute {
         name: qual_name!("style"),
@@ -38,7 +40,7 @@ fn make_doc() -> (BaseDocument, NodeId, NodeId, NodeId, NodeId) {
     mutator.append_children(html, &[body]);
     mutator.append_children(root_id, &[html]);
     drop(mutator);
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     (doc, list, comment, text, row)
 }
 

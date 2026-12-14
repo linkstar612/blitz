@@ -16,7 +16,9 @@ fn a_hit_test_after_dropping_a_hoisted_child_does_not_panic() {
         viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
         ..Default::default()
     });
-    doc.add_user_agent_stylesheet("html, body, div { display: block; }");
+    doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(
+        "html, body, div { display: block; }",
+    ));
     let root_id = doc.root_node().id;
     let style = |value: &str| Attribute {
         name: qual_name!("style"),
@@ -39,7 +41,7 @@ fn a_hit_test_after_dropping_a_hoisted_child_does_not_panic() {
     drop(mutator);
     // No hit test after this layout: the hoisted box is not memoised yet, so
     // the first pointer move after the swap builds it from the stale list.
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
 
     // Swap the page out with no layout after it, then move the pointer.
     let mut mutator = doc.mutate();
@@ -49,6 +51,6 @@ fn a_hit_test_after_dropping_a_hoisted_child_does_not_panic() {
     let _ = doc.hit(250.0, 250.0);
 
     // The next layout settles it.
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     let _ = doc.hit(50.0, 50.0);
 }
