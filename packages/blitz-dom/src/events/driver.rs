@@ -1,5 +1,5 @@
 use crate::Document;
-use crate::events::{DragMode, TouchPress};
+use crate::events::TouchPress;
 use crate::scrolling::ScrollAnimationState;
 use blitz_traits::events::{
     BlitzDragDataStoreMode, BlitzDragEvent, BlitzDragOperation, BlitzPointerEvent, DomEvent,

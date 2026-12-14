@@ -1963,7 +1963,7 @@ impl BaseDocument {
             return;
         }
         // Newest first: keep them while they fit, then drop that one and older.
-        unused.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        unused.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
         let mut kept = 0;
         let mut cutoff = u64::MAX;
         for (used, bytes) in unused {

@@ -310,13 +310,11 @@ impl TextInputData {
             }
             // polyvox R-OMY.12: SendInput's VK_PACKET character, carried in
             // `text` (see BlitzKeyEvent::generates_keypress).
-            Key::Named(NamedKey::Unidentified) => match event.packet_text() {
-                Some(s) => {
-                    blitz_traits::text_demand::demand(s);
-                    driver.insert_or_replace_selection(s)
-                }
-                None => return None,
-            },
+            Key::Named(NamedKey::Unidentified) => {
+                let s = event.packet_text()?;
+                blitz_traits::text_demand::demand(s);
+                driver.insert_or_replace_selection(s)
+            }
             _ => return None,
         }
         Some(GeneratedTextInputEvent::Input)

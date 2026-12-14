@@ -26,7 +26,7 @@ use std::any::Any;
 use std::sync::Arc;
 use std::task::Waker;
 use web_time::Instant;
-use winit_core::event::{ButtonSource, ElementState, MouseButton, PointerKind};
+use winit_core::event::{ElementState, PointerKind};
 use winit_core::event_loop::{ActiveEventLoop, DndAction};
 use winit_core::window::{Theme, WindowAttributes, WindowId};
 use winit_core::{event::Modifiers, event::WindowEvent, keyboard::KeyCode, window::Window};
