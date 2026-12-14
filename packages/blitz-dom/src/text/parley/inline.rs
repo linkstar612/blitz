@@ -36,17 +36,6 @@ pub struct TextLayout {
     pub content_box_subpixel_offset: taffy::Point<f32>,
     /// Maps DOM offsets in the formatting context to byte offsets in `text`.
     pub offset_map: TextOffsetMap,
-    /// The `max_advance` the last PERFORM-LAYOUT pass broke `layout` into lines
-    /// at, in device pixels (polyvox, from 5255d2c7d).
-    ///
-    /// `layout` is the same object the painter draws from, and an intrinsic
-    /// sizing round re-breaks it to answer "how tall at max-content?". Without
-    /// this the last measure of the frame wins the paint: a box laid out 512px
-    /// wide over two lines, then measured at its 885px max-content, is painted
-    /// as one 885px line inside a 512px box, which overflows the row and runs
-    /// under whatever control sits beside it. Recording the real width lets a
-    /// measure put the lines back when it is done.
-    pub laid_out_width: Option<f32>,
 }
 
 impl TextLayout {
