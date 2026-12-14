@@ -11,8 +11,10 @@ use std::{cell::Cell, rc::Rc};
 
 use blitz_dom::{Document as _, DocumentConfig};
 use blitz_traits::shell::{ColorScheme, Viewport};
-use dioxus::prelude::*;
+use dioxus_html::{elements::prelude::*, html};
 use dioxus_native_dom::DioxusDocument;
+use dioxus_vdom::{Element, ScopeId, VirtualDom, use_hook};
+use dioxus_vdom_macro::rsx;
 
 /// Every render flips a branch, shifts a keyed list by one row, changes a text
 /// node and toggles an optional element: each of Dioxus's remove and replace

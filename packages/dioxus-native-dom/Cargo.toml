@@ -43,6 +43,12 @@ futures-util = { workspace = true }
 
 [dev-dependencies]
 dioxus-core = { workspace = true }
+# The polyvox tests build apps with rsx: upstream has no umbrella `dioxus`
+# crate since the Dioxus 0.8 sync, so they name the crates dioxus-native's
+# prelude re-exports.
+dioxus-vdom-macro = { workspace = true }
+dioxus-hooks = { workspace = true }
+dioxus-signals = { workspace = true }
 
 [package.metadata.docs.rs]
 all-features = true

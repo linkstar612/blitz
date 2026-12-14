@@ -25,8 +25,11 @@ use std::{
 
 use blitz_dom::{Document as _, DocumentConfig};
 use blitz_traits::shell::{ColorScheme, Viewport};
-use dioxus::prelude::*;
+use dioxus_html::{elements::prelude::*, extensions::*, html};
 use dioxus_native_dom::DioxusDocument;
+use dioxus_signals::{GlobalSignal, ReadableExt as _, Signal};
+use dioxus_vdom::{Element, VirtualDom, spawn, use_hook};
+use dioxus_vdom_macro::{component, rsx};
 
 /// Which template [`Stages`] draws. The test moves it to 1; each [`Bump`]
 /// moves it on while it renders.

@@ -9,8 +9,11 @@
 
 use blitz_dom::{Document as _, DocumentConfig};
 use blitz_traits::shell::{ColorScheme, Viewport};
-use dioxus::prelude::*;
+use dioxus_hooks::use_signal;
+use dioxus_html::{elements::prelude::*, html};
 use dioxus_native_dom::DioxusDocument;
+use dioxus_vdom::{Element, VirtualDom};
+use dioxus_vdom_macro::rsx;
 
 const CSS: &str =
     "@keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
