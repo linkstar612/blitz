@@ -707,6 +707,7 @@ impl LayoutPassState<'_> {
                         .min(max_content_width + float_width)
                         .max(min_content_width),
                 };
+                let computed_width = ceil_to_layout_unit(computed_width);
 
                 node_size
                     .width
@@ -1415,4 +1416,22 @@ impl LayoutPassState<'_> {
 #[inline(always)]
 fn f32_max(a: f32, b: f32) -> f32 {
     a.max(b)
+}
+
+/// Round a measured (intrinsic) inline width in CSS px up to Chromium's
+/// LayoutUnit grid (1/64 px), as Blink does for every intrinsic inline size.
+///
+/// `get_client_bounding_rect` snaps to the same grid, to the nearest unit. An
+/// unsnapped measure such as 89.89453 px was reported as 89.890625, so a box
+/// laid out again at its own reported width (a pool window's copy of a tip)
+/// came out 1/256 px too narrow for its text and wrapped the last word. On
+/// the grid, the reported width is the laid out width. A width already on the
+/// grid is kept: a box at exactly its max-content width is the case upstream's
+/// line-breaker slack (258657f30) covers (polyvox R-OKC.8).
+fn ceil_to_layout_unit(css_px: f32) -> f32 {
+    const UNITS_PER_PX: f32 = 64.0;
+    if !css_px.is_finite() {
+        return css_px;
+    }
+    (css_px * UNITS_PER_PX).ceil() / UNITS_PER_PX
 }
