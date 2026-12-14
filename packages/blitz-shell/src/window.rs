@@ -1,9 +1,9 @@
 use crate::BlitzShellProvider;
 use crate::convert_events::{
     PointerIds, button_source_to_blitz, button_to_mouse_event_button, color_scheme_to_theme,
-    pointer_kind_to_blitz,
-    pointer_source_to_blitz, pointer_source_to_blitz_details, theme_to_color_scheme,
-    winit_ime_to_blitz, winit_key_event_to_blitz, winit_modifiers_to_kbt_modifiers,
+    pointer_kind_to_blitz, pointer_source_to_blitz, pointer_source_to_blitz_details,
+    theme_to_color_scheme, winit_ime_to_blitz, winit_key_event_to_blitz,
+    winit_modifiers_to_kbt_modifiers,
 };
 use crate::dnd::IncomingDrag;
 use crate::event::{BlitzShellEvent, BlitzShellProxy, create_waker};

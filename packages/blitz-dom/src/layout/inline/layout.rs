@@ -1101,14 +1101,16 @@ impl LayoutPassState<'_> {
                 inline_layout
                     .layout
                     .set_text_indent(painted_indent * scale, indent_options);
-                inline_layout.layout.break_all_lines(Some(painted));
-                inline_layout.layout.align(
+                // parley 0.14 stores the alignment and applies it when lines
+                // break (`Layout::align` is gone), so set it before the re-break.
+                inline_layout.layout.set_alignment(
                     alignment,
                     AlignmentOptions {
                         align_when_overflowing: false,
                         last_line_alignment,
                     },
                 );
+                inline_layout.layout.break_all_lines(Some(painted));
             }
         }
 

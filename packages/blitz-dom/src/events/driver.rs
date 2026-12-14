@@ -386,7 +386,9 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         };
 
         let finger_lift = match &event {
-            UiEventData::PointerUp(event) | UiEventData::PointerCancel(event) if event.is_finger() => {
+            UiEventData::PointerUp(event) | UiEventData::PointerCancel(event)
+                if event.is_finger() =>
+            {
                 Some(event.clone())
             }
             _ => None,

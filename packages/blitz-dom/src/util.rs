@@ -42,18 +42,6 @@ pub fn decode_font_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
 #[cfg(feature = "svg")]
 use std::sync::{Arc, Mutex};
 
-/// POLYVOX PATCH (R-OJF.2): load the system font database SVG images use, now.
-///
-/// [`FONT_DB`] loads every system font the first time an SVG is parsed, which
-/// is the first layout that holds an inline `<svg>`: on the UI thread, 160 to
-/// 360 ms of the Polyvox shell's boot stall. An embedder calls this from a
-/// thread at startup; a layout that gets there first waits only for the rest of
-/// the load. A no-op without the `svg` feature.
-pub fn prewarm_svg_font_db() {
-    #[cfg(feature = "svg")]
-    LazyLock::force(&FONT_DB);
-}
-
 /// Which kind of CSS image layer list (`background-image` or `mask-image`) to
 /// flush from style to dedicated storage on the node.
 #[derive(Clone, Copy, Debug)]
@@ -175,9 +163,11 @@ pub fn walk_tree(indent: usize, node: &Node) {
 pub(crate) fn parse_svg(
     source: &[u8],
     font_ctx: &Mutex<parley::FontContext>,
+    // polyvox R-OMW.1: the document's image cache holds `CachedImage` (the
+    // image plus its last-use tick, so unused images can be let go).
     images: Option<(
         &crate::url::DocumentUrl,
-        &std::collections::HashMap<String, crate::node::ImageData>,
+        &std::collections::HashMap<String, crate::document::CachedImage>,
     )>,
 ) -> Result<crate::node::SvgImageData, usvg::Error> {
     let resolvers = usvg::Resolvers {
@@ -185,7 +175,8 @@ pub(crate) fn parse_svg(
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
             resolve_string: Box::new(move |href, _, _| {
                 let (base_url, image_cache) = images?;
-                svg_image_kind(image_cache.get(base_url.resolve_relative(href)?.as_str())?)
+                let cached = image_cache.get(base_url.resolve_relative(href)?.as_str())?;
+                svg_image_kind(&cached.image)
             }),
         },
         font: &crate::text::svg_fonts::SvgFontResolver::new(font_ctx),

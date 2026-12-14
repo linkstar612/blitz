@@ -48,6 +48,18 @@ pub enum DioxusNativeEvent {
     /// OS, this never exits the event loop, even when it removes the last
     /// window, so a short-lived picker or flyout cannot end the app.
     CloseWindow(WindowId),
+
+    /// Override a window's color scheme, or follow the system theme again with `None`
+    SetColorScheme {
+        window: WindowId,
+        scheme: Option<ColorScheme>,
+    },
+
+    /// Navigate a document's history to an in-app route (e.g. from a plain `<a href>` click)
+    Navigate {
+        source_document: usize,
+        route: String,
+    },
 }
 
 thread_local! {
@@ -91,18 +103,6 @@ pub fn close_window(window_id: WindowId) -> bool {
         DioxusNativeEvent::CloseWindow(window_id),
     ));
     true
-
-    /// Override a window's color scheme, or follow the system theme again with `None`
-    SetColorScheme {
-        window: WindowId,
-        scheme: Option<ColorScheme>,
-    },
-
-    /// Navigate a document's history to an in-app route (e.g. from a plain `<a href>` click)
-    Navigate {
-        source_document: usize,
-        route: String,
-    },
 }
 
 pub struct DioxusNativeApplication {

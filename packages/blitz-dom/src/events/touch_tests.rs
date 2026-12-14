@@ -141,7 +141,7 @@ fn down(
 ) {
     t.buttons |= MouseEventButtons::Primary;
     let ev = t.event(id, x, y, 0.0);
-    if id != BlitzPointerId::Mouse {
+    if id != BlitzPointerId::MOUSE {
         t.active.borrow_mut().push(ev.clone());
         drive(doc, clicks, UiEvent::PointerMove(ev.clone()));
     }
@@ -174,15 +174,15 @@ fn up(
 ) {
     // The shell XORs the button out of its mask on every release.
     t.buttons ^= MouseEventButtons::Primary;
-    if id != BlitzPointerId::Mouse {
+    if id != BlitzPointerId::MOUSE {
         drive(doc, clicks, UiEvent::PointerMove(t.event(id, x, y, 0.0)));
         t.active.borrow_mut().retain(|p| p.id != id);
     }
     drive(doc, clicks, UiEvent::PointerUp(t.event(id, x, y, 0.0)));
 }
 
-const F1: BlitzPointerId = BlitzPointerId::Finger(1);
-const F2: BlitzPointerId = BlitzPointerId::Finger(2);
+const F1: BlitzPointerId = BlitzPointerId::finger(1);
+const F2: BlitzPointerId = BlitzPointerId::finger(2);
 
 #[test]
 fn a_finger_tap_clicks_the_pressed_row() {
@@ -308,7 +308,7 @@ fn the_mouse_still_clicks_the_release_target() {
         &mut doc,
         &mut clicks,
         &mut t,
-        BlitzPointerId::Mouse,
+        BlitzPointerId::MOUSE,
         50.0,
         10.0,
     );
@@ -317,7 +317,7 @@ fn the_mouse_still_clicks_the_release_target() {
         &mut doc,
         &mut clicks,
         &mut t,
-        BlitzPointerId::Mouse,
+        BlitzPointerId::MOUSE,
         50.0,
         50.0,
     );
@@ -409,7 +409,7 @@ fn a_finger_drag_that_scrolls_enters_and_leaves_only_the_pressed_row() {
 fn mouse_hover_still_follows_the_pointer() {
     let (mut doc, rows) = make_doc(false);
     let (mut clicks, t) = (Vec::new(), Touch::new());
-    let mouse = BlitzPointerId::Mouse;
+    let mouse = BlitzPointerId::MOUSE;
     ENTERS.with(|l| l.borrow_mut().clear());
     LEAVES.with(|l| l.borrow_mut().clear());
     move_to(&mut doc, &mut clicks, &t, mouse, 50.0, 10.0, 0.0);

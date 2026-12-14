@@ -44,7 +44,7 @@ fn doc(html: &str) -> HtmlDocument {
 
 fn hover(doc: &mut HtmlDocument, x: f32, y: f32) -> Option<CursorIcon> {
     doc.handle_ui_event(UiEvent::PointerMove(BlitzPointerEvent {
-        id: BlitzPointerId::Mouse,
+        id: BlitzPointerId::MOUSE,
         is_primary: true,
         coords: PointerCoords {
             page_x: x,

@@ -5,8 +5,8 @@ use stylo_taffy::CopyStyleGetters;
 
 use blitz_traits::{
     events::{
-        BlitzInputEvent, BlitzPointerEvent, DomEventData, MouseEventButton, MouseEventButtons,
-        PointerKind,
+        BlitzInputEvent, BlitzPointerEvent, BlitzPointerId, DomEventData, MouseEventButton,
+        MouseEventButtons, PointerKind,
     },
     navigation::NavigationOptions,
     time::Timestamp,
@@ -627,11 +627,13 @@ pub(crate) fn handle_pointerdown(
                 // Same rule inside a field: a non-primary press within the
                 // field's own selection keeps it (polyvox R-OIP.5). Inclusive
                 // at both ends, like `text_selection_contains_point`.
+                // Layout coordinates, scaled the way `click_at_point` scales.
                 let editor = &text_input_data.editor;
+                let (tx, ty) = (point.x * editor.get_scale(), point.y * editor.get_scale());
                 let keep = button != MouseEventButton::Main
                     && !editor.raw_selection().is_collapsed()
                     && editor.try_layout().is_some_and(|layout| {
-                        let at = parley::Cursor::from_point(layout, tx as f32, ty as f32).index();
+                        let at = parley::Cursor::from_point(layout, tx, ty).index();
                         let range = editor.raw_selection().text_range();
                         range.start <= at && at <= range.end
                     });

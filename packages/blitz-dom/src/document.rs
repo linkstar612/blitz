@@ -2855,7 +2855,7 @@ impl BaseDocument {
     /// that must react to every press (a tooltip hides on one) cannot rely on
     /// a bubbling listener, since any child that stops propagation starves it;
     /// the default action still runs for those presses (polyvox R-OIP.5).
-    pub fn last_press_time(&self) -> Option<Instant> {
+    pub fn last_press_time(&self) -> Option<Timestamp> {
         self.last_mousedown_time
     }
 
@@ -4812,8 +4812,7 @@ mod scrollbar_fade_due_tests {
         };
         let now = Timestamp::from_duration(Duration::from_secs(10));
         doc.set_frame_time(now);
-        doc.scrollbar_activity
-            .insert(id(9), ScrollbarFade::shown());
+        doc.scrollbar_activity.insert(id(9), ScrollbarFade::shown());
         assert_eq!(
             doc.scrollbar_fade_due(),
             None,

@@ -76,13 +76,13 @@ pub(crate) fn build_inline_layout_into(
     if let Some(ListItemLayout {
         marker: Marker::String(str),
         position: ListItemLayoutPosition::Inside,
+        ..
     }) = root_node
         .element_data()
         .and_then(|el| el.list_item_data.as_deref())
     {
         blitz_traits::text_demand::demand(str);
     }
-
 
     let text_transform = root_node_style
         .as_deref()

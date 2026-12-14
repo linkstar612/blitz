@@ -84,7 +84,7 @@ fn probe(animating: bool, cursor: Option<CursorIcon>) -> (Probe, Arc<AtomicUsize
 
 fn pointer_move(doc: &mut HtmlDocument, x: f32, y: f32) {
     doc.handle_ui_event(UiEvent::PointerMove(BlitzPointerEvent {
-        id: BlitzPointerId::Mouse,
+        id: BlitzPointerId::MOUSE,
         is_primary: true,
         coords: PointerCoords {
             page_x: x,

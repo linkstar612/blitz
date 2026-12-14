@@ -8,11 +8,11 @@ mod hit_clip_tests;
 mod ime;
 mod keyboard;
 mod pointer;
+mod queue;
 #[cfg(test)]
 mod stale_hoisted_tests;
 #[cfg(test)]
 mod touch_tests;
-mod queue;
 mod wheel;
 
 use crate::util::Point;
@@ -282,10 +282,11 @@ pub(crate) fn handle_dom_event(
         if let DomEventData::PointerUp(up) = &event.data
             && up.button == MouseEventButton::Secondary
         {
-            dispatch_event(DomEvent::new(
+            doc.queue_ua_event(
                 target_node_id,
                 DomEventData::ContextMenu(up.clone()),
-            ));
+                event.timestamp,
+            );
         }
 
         return;

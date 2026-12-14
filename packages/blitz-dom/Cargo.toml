@@ -24,7 +24,7 @@ tracing = ["dep:tracing"]
 svg = ["dep:usvg", "dep:svgtypes", "dep:png", "dep:icu_properties"]
 # WOFF decoding (using the "wuff" crate which is pure Rust)
 woff = ["dep:wuff"]
-accessibility = ["accesskit"]
+accessibility = ["accesskit", "dep:icu_segmenter"]
 system-fonts = ["parley/system"]
 # complex-scripts: enable dictionary-based line-breaking
 complex-scripts = ["parley/complex-scripts"]
@@ -88,6 +88,7 @@ rayon = { workspace = true }
 image = { workspace = true }
 usvg = { workspace = true, optional = true }
 icu_properties = { workspace = true, optional = true }
+icu_segmenter = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
 svgtypes = { workspace = true, optional = true }
 wuff = { workspace = true, optional = true }
