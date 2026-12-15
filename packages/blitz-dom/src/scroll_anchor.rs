@@ -7,11 +7,21 @@
 //! so content that grows or shrinks above the view (a settings card filling
 //! in after its first paint) no longer shifts what the reader is looking at.
 //!
+//! The suppression triggers follow the spec (and Chromium's
+//! `ComputeScrollAnchorDisablingStyleChanged`): a change to an inset, size,
+//! margin, padding, `position` or `transform` on the anchor or any element
+//! from it up to the scroller skips that scroller's adjustment for the frame.
+//! A windowed list's spacer is the anchor whenever no row is in the
+//! scrollport, and its height changes every time the window moves; adjusting
+//! by its move dragged the offset through the list (R-OZO.8).
+//!
 //! Left out against the spec: `overflow-anchor` (stylo's servo build does not
-//! parse it), the suppression triggers, and the viewport's own scroll offset.
-//! The native shell scrolls inside elements, never the viewport.
+//! parse it) and the viewport's own scroll offset. The native shell scrolls
+//! inside elements, never the viewport.
 
 use blitz_traits::node_id::NodeId;
+use style::properties::ComputedValues;
+use style::servo_arc::Arc as ServoArc;
 
 use crate::BaseDocument;
 use crate::node::{Node, NodeData};
@@ -23,6 +33,40 @@ pub(crate) struct ScrollAnchor {
     anchor: NodeId,
     x: f64,
     y: f64,
+    /// The styles of the anchor and of each element above it up to and
+    /// including the scroller, as they were when the anchor was picked.
+    chain: Vec<(NodeId, ServoArc<ComputedValues>)>,
+}
+
+/// Whether `old` to `new` is a scroll anchoring suppression trigger.
+fn disables_anchoring(old: &ComputedValues, new: &ComputedValues) -> bool {
+    if std::ptr::eq(old, new) {
+        return false;
+    }
+    let (op, np) = (old.get_position(), new.get_position());
+    let (om, nm) = (old.get_margin(), new.get_margin());
+    let (opd, npd) = (old.get_padding(), new.get_padding());
+    let (ob, nb) = (old.get_box(), new.get_box());
+    op.top != np.top
+        || op.right != np.right
+        || op.bottom != np.bottom
+        || op.left != np.left
+        || op.width != np.width
+        || op.height != np.height
+        || op.min_width != np.min_width
+        || op.min_height != np.min_height
+        || op.max_width != np.max_width
+        || op.max_height != np.max_height
+        || om.margin_top != nm.margin_top
+        || om.margin_right != nm.margin_right
+        || om.margin_bottom != nm.margin_bottom
+        || om.margin_left != nm.margin_left
+        || opd.padding_top != npd.padding_top
+        || opd.padding_right != npd.padding_right
+        || opd.padding_bottom != npd.padding_bottom
+        || opd.padding_left != npd.padding_left
+        || ob.position != nb.position
+        || ob.transform != nb.transform
 }
 
 fn has_layout(node: &Node) -> bool {
@@ -68,10 +112,35 @@ impl BaseDocument {
                     anchor,
                     x,
                     y,
+                    chain: self.style_chain(node.id, anchor),
                 });
             }
         }
         anchors
+    }
+
+    /// The styles of `anchor` and its layout ancestors up to and including
+    /// `scroller` (a layout-generated box has none and is passed over).
+    fn style_chain(
+        &self,
+        scroller: NodeId,
+        anchor: NodeId,
+    ) -> Vec<(NodeId, ServoArc<ComputedValues>)> {
+        let mut chain = Vec::new();
+        let mut current = Some(anchor);
+        while let Some(id) = current {
+            let Some(node) = self.nodes.get(id) else {
+                break;
+            };
+            if let Some(style) = node.primary_styles() {
+                chain.push((id, (*style).clone()));
+            }
+            if id == scroller {
+                break;
+            }
+            current = node.layout_parent.get();
+        }
+        chain
     }
 
     /// The first anchor candidate among `parent_id`'s layout children, whose
@@ -156,8 +225,18 @@ impl BaseDocument {
             anchor,
             x,
             y,
+            chain,
         } in anchors
         {
+            let suppressed = chain.iter().any(|(id, old)| {
+                self.nodes
+                    .get(*id)
+                    .and_then(|node| node.primary_styles())
+                    .is_none_or(|new| disables_anchoring(old, &new))
+            });
+            if suppressed {
+                continue;
+            }
             let Some((new_x, new_y)) = self.anchor_position(scroller, anchor) else {
                 continue;
             };
