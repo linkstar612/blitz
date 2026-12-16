@@ -3219,6 +3219,7 @@ mod inline_style_restyle_scope {
     use blitz_traits::node_id::NodeId;
     use blitz_traits::shell::{ColorScheme, Viewport};
     use style::servo_arc::Arc as ServoArc;
+    use stylo_taffy::CopyStyleGetters;
 
     const ROWS: usize = 50;
     const SHEET: &str = "span { color: rgb(0, 0, 0); } \
@@ -3342,14 +3343,22 @@ mod inline_style_restyle_scope {
     fn tween(legacy: bool) -> (Vec<usize>, std::time::Duration, Page) {
         super::LEGACY_STYLE_HINTS.with(|c| c.set(legacy));
         let mut p = page();
-        write(&mut p.doc, p.panel, Some("opacity: 0.25; transform: translateY(9px)"));
+        write(
+            &mut p.doc,
+            p.panel,
+            Some("opacity: 0.25; transform: translateY(9px)"),
+        );
         let mut counts = Vec::new();
         let mut spent = std::time::Duration::ZERO;
         for step in [0.375f32, 0.5, 0.625, 0.75] {
             let before = styles(&p.doc);
             let px = 18.0 * (1.0 - step);
             let t = std::time::Instant::now();
-            write(&mut p.doc, p.panel, Some(&format!("opacity: {step}; transform: translateY({px}px)")));
+            write(
+                &mut p.doc,
+                p.panel,
+                Some(&format!("opacity: {step}; transform: translateY({px}px)")),
+            );
             spent += t.elapsed();
             counts.push(restyled(&before, &p.doc));
         }
@@ -3360,7 +3369,13 @@ mod inline_style_restyle_scope {
     #[test]
     fn a_tween_frame_restyles_the_panel_and_its_children_only() {
         let (old, old_time, _) = tween(true);
-        let (counts, time, Page { doc, panel, sibs, .. }) = tween(false);
+        let (
+            counts,
+            time,
+            Page {
+                doc, panel, sibs, ..
+            },
+        ) = tween(false);
         eprintln!(
             "[R-OZO.11] restyled per tween frame: subtree hints {old:?} in {old_time:?}, \
              exact {counts:?} in {time:?}"
@@ -3385,21 +3400,43 @@ mod inline_style_restyle_scope {
 
     #[test]
     fn a_selector_on_the_attribute_still_follows_it() {
-        let Page { mut doc, panel, sibs, .. } = page();
+        let Page {
+            mut doc,
+            panel,
+            sibs,
+            ..
+        } = page();
         write(&mut doc, panel, Some("opacity: 0.5"));
-        assert_eq!(rgb(&doc, sibs[0]), (255, 0, 0), "the + rule did not see the write");
+        assert_eq!(
+            rgb(&doc, sibs[0]),
+            (255, 0, 0),
+            "the + rule did not see the write"
+        );
         assert_eq!(rgb(&doc, sibs[1]), (0, 0, 0));
         write(&mut doc, panel, Some("opacity: 0.75"));
-        assert_eq!(rgb(&doc, sibs[0]), (0, 0, 0), "the + rule did not see the second write");
+        assert_eq!(
+            rgb(&doc, sibs[0]),
+            (0, 0, 0),
+            "the + rule did not see the second write"
+        );
         write(&mut doc, panel, Some("opacity: 0.5"));
         write(&mut doc, panel, None);
-        assert_eq!(rgb(&doc, sibs[0]), (0, 0, 0), "the + rule did not see the removal");
+        assert_eq!(
+            rgb(&doc, sibs[0]),
+            (0, 0, 0),
+            "the + rule did not see the removal"
+        );
         assert!((opacity(&doc, panel) - 1.0).abs() < 1e-6);
     }
 
     #[test]
     fn a_child_or_descendant_selector_on_the_attribute_still_follows_it() {
-        let Page { mut doc, panel, span, .. } = page_with(DOWN_SHEET);
+        let Page {
+            mut doc,
+            panel,
+            span,
+            ..
+        } = page_with(DOWN_SHEET);
         assert!(
             !doc.mutate().style_attribute_drives_structure(),
             "these selectors keep the exact path"
@@ -3407,15 +3444,39 @@ mod inline_style_restyle_scope {
         let row = doc.nodes[span].parent.expect("the span's row");
         let row_color = rgb(&doc, row);
         write(&mut doc, panel, Some("opacity: 0.5"));
-        assert_eq!(rgb(&doc, row), (0, 0, 255), "the > rule did not see the write");
-        assert_eq!(rgb(&doc, span), (0, 255, 0), "the descendant rule did not see the write");
+        assert_eq!(
+            rgb(&doc, row),
+            (0, 0, 255),
+            "the > rule did not see the write"
+        );
+        assert_eq!(
+            rgb(&doc, span),
+            (0, 255, 0),
+            "the descendant rule did not see the write"
+        );
         write(&mut doc, panel, Some("opacity: 0.75"));
-        assert_eq!(rgb(&doc, row), row_color, "the > rule did not see the second write");
-        assert_eq!(rgb(&doc, span), (0, 0, 0), "the descendant rule did not see the second write");
+        assert_eq!(
+            rgb(&doc, row),
+            row_color,
+            "the > rule did not see the second write"
+        );
+        assert_eq!(
+            rgb(&doc, span),
+            (0, 0, 0),
+            "the descendant rule did not see the second write"
+        );
         write(&mut doc, panel, Some("opacity: 0.5"));
         write(&mut doc, panel, None);
-        assert_eq!(rgb(&doc, row), row_color, "the > rule did not see the removal");
-        assert_eq!(rgb(&doc, span), (0, 0, 0), "the descendant rule did not see the removal");
+        assert_eq!(
+            rgb(&doc, row),
+            row_color,
+            "the > rule did not see the removal"
+        );
+        assert_eq!(
+            rgb(&doc, span),
+            (0, 0, 0),
+            "the descendant rule did not see the removal"
+        );
     }
 
     #[test]
@@ -3424,24 +3485,50 @@ mod inline_style_restyle_scope {
         // parse time. The pref is a process-wide atomic and no other test
         // here parses `:has()`, so it stays on rather than racing a reset.
         style_config::set_pref!("layout.css.has-selector.enabled", true);
-        let Page { mut doc, panel, sibs, .. } = page_with(HAS_SHEET);
+        let Page {
+            mut doc,
+            panel,
+            sibs,
+            ..
+        } = page_with(HAS_SHEET);
         assert!(
             doc.mutate().style_attribute_drives_structure(),
             "a :has() on `style` takes the saturated hints"
         );
         write(&mut doc, panel, Some("opacity: 0.5"));
-        assert_eq!(rgb(&doc, sibs[1]), (0, 0, 255), "the :has() rule did not see the write");
+        assert_eq!(
+            rgb(&doc, sibs[1]),
+            (0, 0, 255),
+            "the :has() rule did not see the write"
+        );
         write(&mut doc, panel, Some("opacity: 0.75"));
-        assert_eq!(rgb(&doc, sibs[1]), (0, 0, 0), "the :has() rule did not see the second write");
+        assert_eq!(
+            rgb(&doc, sibs[1]),
+            (0, 0, 0),
+            "the :has() rule did not see the second write"
+        );
         write(&mut doc, panel, Some("opacity: 0.5"));
-        assert_eq!(rgb(&doc, sibs[1]), (0, 0, 255), "the :has() rule did not see the third write");
+        assert_eq!(
+            rgb(&doc, sibs[1]),
+            (0, 0, 255),
+            "the :has() rule did not see the third write"
+        );
         write(&mut doc, panel, None);
-        assert_eq!(rgb(&doc, sibs[1]), (0, 0, 0), "the :has() rule did not see the removal");
+        assert_eq!(
+            rgb(&doc, sibs[1]),
+            (0, 0, 0),
+            "the :has() rule did not see the removal"
+        );
     }
 
     #[test]
     fn an_inherited_value_still_reaches_the_grandchildren() {
-        let Page { mut doc, panel, span, .. } = page();
+        let Page {
+            mut doc,
+            panel,
+            span,
+            ..
+        } = page();
         write(&mut doc, panel, Some("color: rgb(0, 0, 255)"));
         assert_eq!(rgb(&doc, span), (0, 0, 255));
         write(&mut doc, panel, Some("color: rgb(0, 128, 0)"));
