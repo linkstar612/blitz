@@ -36,6 +36,7 @@ pub(crate) mod multicol;
 pub(crate) mod paint_tree;
 pub(crate) mod replaced;
 pub(crate) mod table;
+pub(crate) mod whole_border;
 #[cfg(feature = "writing-mode")]
 pub(crate) mod writing_mode;
 
@@ -958,7 +959,16 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        *self.node_from_id_mut(node_id).final_layout_mut() = *layout;
+        let node = self.node_from_id_mut(node_id);
+        #[cfg_attr(feature = "writing-mode", allow(unused_mut))]
+        let mut layout = *layout;
+        // The writing mode pass has done this already, on the physical sides.
+        #[cfg(not(feature = "writing-mode"))]
+        {
+            let unrounded = node.unrounded_layout().border;
+            layout.border = whole_border::whole_border(layout.border, unrounded, layout.size);
+        }
+        *node.final_layout_mut() = layout;
         self.clamp_node_scroll_offset(dom_node_id(node_id));
     }
 

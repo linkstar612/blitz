@@ -289,6 +289,8 @@ impl LayoutPassState<'_> {
             top: from_top(unrounded.border.top),
             bottom: from_bottom(unrounded.border.bottom),
         };
+        layout.border =
+            super::whole_border::whole_border(layout.border, unrounded.border, layout.size);
         layout.padding = taffy::Rect {
             left: from_left(unrounded.padding.left),
             right: from_right(unrounded.padding.right),
