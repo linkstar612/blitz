@@ -74,6 +74,14 @@ impl TextBrush {
     }
 }
 
+/// The size of one inline box, as a line was broken with it.
+#[derive(Clone, Copy)]
+pub(crate) struct InlineBoxMetrics {
+    width: f32,
+    height: f32,
+    baseline: Option<f32>,
+}
+
 #[derive(Clone, Default)]
 pub struct TextLayout {
     pub text: String,
@@ -102,6 +110,31 @@ pub struct TextLayout {
 impl TextLayout {
     pub fn new() -> Self {
         Default::default()
+    }
+
+    /// The size of every inline box, as the lines were last broken with it.
+    pub(crate) fn box_metrics(&self) -> Vec<InlineBoxMetrics> {
+        self.layout
+            .inline_boxes()
+            .map(|b| InlineBoxMetrics {
+                width: b.width,
+                height: b.height,
+                baseline: b.baseline,
+            })
+            .collect()
+    }
+
+    /// Puts back the box sizes [`Self::box_metrics`] took, after a measure changed
+    /// them. Returns whether any of them had changed; an empty list restores nothing.
+    pub(crate) fn restore_box_metrics(&mut self, painted: &[InlineBoxMetrics]) -> bool {
+        let mut changed = false;
+        for (b, was) in self.layout.inline_boxes_mut().zip(painted) {
+            changed |= b.width != was.width || b.height != was.height || b.baseline != was.baseline;
+            b.width = was.width;
+            b.height = was.height;
+            b.baseline = was.baseline;
+        }
+        changed
     }
 
     pub fn content_widths(&mut self) -> ContentWidths {

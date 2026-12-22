@@ -387,12 +387,31 @@ impl LayoutPassState<'_> {
             // Atomic inlines (e.g. inline-block) establish independent formatting
             // contexts: their margins never collapse with their children's margins.
             vertical_margins_are_collapsible: taffy::Line::FALSE,
+            // The width of a box decides where its line breaks, so a height-only query
+            // still needs both axes of every box. Taffy answers for the requested axis
+            // alone: a column flex box asked for its height comes back zero wide, which
+            // measured any number of them as a single line (polyvox R-PLU.1).
+            axis: match inputs.axis {
+                RequestedAxis::Vertical => RequestedAxis::Both,
+                axis => axis,
+            },
             ..inputs
         };
         #[cfg(feature = "floats")]
         let float_child_inputs = taffy::tree::LayoutInput {
             available_space: Size::MAX_CONTENT,
             ..child_inputs
+        };
+
+        // A measure must not leave its own state behind (polyvox R-PLU.1, upstream #943):
+        // taffy can answer the layout pass after it from its cache, and then nothing puts
+        // the painted lines and the stored box positions right again. So a measure writes
+        // no box geometry, and the sizes the painted lines were broken with go back.
+        let perform_layout = inputs.run_mode == RunMode::PerformLayout;
+        let painted_boxes = if !perform_layout && inline_layout.laid_out_width.is_some() {
+            inline_layout.box_metrics()
+        } else {
+            Vec::new()
         };
 
         // Update inline boxes
@@ -625,6 +644,7 @@ impl LayoutPassState<'_> {
             && inputs.axis == RequestedAxis::Horizontal
         {
             // Put layout back
+            inline_layout.restore_box_metrics(&painted_boxes);
             self.nodes[node_id]
                 .data
                 .downcast_element_mut()
@@ -762,10 +782,12 @@ impl LayoutPassState<'_> {
                             x: pos.x + margin.left + container_pb.left,
                             y: pos.y + margin.top + container_pb.top,
                         };
-                        let layout = self.nodes[node_id].unrounded_layout_mut();
-                        layout.size = output.size;
-                        layout.location = location;
-                        layout.margin = margin;
+                        if perform_layout {
+                            let layout = self.nodes[node_id].unrounded_layout_mut();
+                            layout.size = output.size;
+                            layout.location = location;
+                            layout.margin = margin;
+                        }
 
                         // Translate anchors from item-relative to container-relative
                         // coordinates and collect candidates bubbled from the float's subtree
@@ -905,7 +927,9 @@ impl LayoutPassState<'_> {
                 final_size.height - content_box_inset.vertical_axis_sum() - measured_size.height;
             taffy::compute_block_align_content_offset(align_content, free_space)
         };
-        inline_layout.block_offset = block_offset;
+        if perform_layout {
+            inline_layout.block_offset = block_offset;
+        }
         let line_box_top = container_pb.top + block_offset;
 
         // Store sizes and positions of inline boxes
@@ -916,12 +940,13 @@ impl LayoutPassState<'_> {
         // after the real layout, so the last of them decided what the user saw:
         // a row laid out 512px wide over two lines was repainted as one 885px
         // line once something asked for its max-content height. Taffy's own
-        // answer stays the measured one; only the line breaks (and their
-        // alignment, which a re-break resets) go back.
-        if inputs.run_mode == RunMode::PerformLayout {
+        // answer stays the measured one; only the box sizes and the line breaks
+        // (and their alignment, which a re-break resets) go back.
+        if perform_layout {
             inline_layout.laid_out_width = Some(width);
         } else if let Some(painted) = inline_layout.laid_out_width {
-            if (painted - width).abs() > f32::EPSILON {
+            let boxes_moved = inline_layout.restore_box_metrics(&painted_boxes);
+            if boxes_moved || (painted - width).abs() > f32::EPSILON {
                 inline_layout.layout.break_all_lines(Some(painted));
                 inline_layout.layout.align(
                     alignment,
@@ -933,18 +958,16 @@ impl LayoutPassState<'_> {
             }
         }
 
-        // Store sizes and positions of inline boxes
+        // Store sizes and positions of inline boxes, in the layout pass alone
         let mut ibox_order: u32 = 0;
         let mut span_cb_flags = StyleFlags::empty();
-        for line in inline_layout.layout.lines() {
+        let laid_out_lines = perform_layout.then(|| inline_layout.layout.lines());
+        for line in laid_out_lines.into_iter().flatten() {
             for item in line.items() {
                 if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = item {
                     let order = ibox_order;
                     ibox_order += 1;
-                    if inputs.run_mode == RunMode::PerformLayout {
-                        span_cb_flags |=
-                            self.inline_span_cb_flags(node_id, NodeId::from_u64(ibox.id));
-                    }
+                    span_cb_flags |= self.inline_span_cb_flags(node_id, NodeId::from_u64(ibox.id));
                     let node = &self.nodes[NodeId::from_u64(ibox.id)];
                     let style = self.child_layout_style(node);
                     let padding = style
@@ -1130,7 +1153,7 @@ impl LayoutPassState<'_> {
             .flatten()
             .map(line_baseline);
 
-        if inputs.run_mode == RunMode::PerformLayout {
+        if perform_layout {
             inline_layout.span_cb_flags = span_cb_flags;
         }
 
