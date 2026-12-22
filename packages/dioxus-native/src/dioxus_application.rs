@@ -154,6 +154,15 @@ impl DioxusNativeApplication {
         // Queue rebuild
         doc.initial_build();
 
+        // The document holds its first render from here on, so the frame
+        // `complete_resume` paints (on the `ResumeReady` that `resume`
+        // sends) reveals the window. A hidden window gets no winit events and
+        // its first poll may find no dirty scope, so waiting for a poll left
+        // it hidden for good: a runtime window first (polyvox-vrc R-OIM.3),
+        // then a boot window whose root queues no work, the build tray's menu
+        // (R-PFY.4).
+        window.mark_document_built();
+
         // And then request redraw
         window.request_redraw();
 
@@ -217,13 +226,6 @@ impl DioxusNativeApplication {
                     // a runtime window has no such pass, so resume it here or it
                     // never gets a surface and never paints.
                     if let Some(window) = self.inner.windows.get_mut(&window_id) {
-                        // `init_window` ran `initial_build`, so the document is
-                        // already rendered: the frame `complete_resume` paints
-                        // (on the `ResumeReady` that `resume` sends) reveals the
-                        // window. A runtime window gets no winit events while
-                        // hidden and its first poll may find no dirty scope, so
-                        // waiting for a poll left it hidden for good.
-                        window.mark_document_built();
                         window.resume();
                     }
                     // One poll once the waker exists (queued after the
