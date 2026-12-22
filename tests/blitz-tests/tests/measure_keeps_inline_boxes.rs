@@ -117,7 +117,10 @@ fn assert_apart(doc: &HtmlDocument, line: &str, when: &str) {
     assert_eq!(cols.len(), WORDS.len(), "{line} {when}");
     for (n, w) in cols.windows(2).enumerate() {
         let (a, b) = (w[0], w[1]);
-        assert!(a.2 - a.0 > 1.0, "{line} {when}: column {n} has no width: {a:?}");
+        assert!(
+            a.2 - a.0 > 1.0,
+            "{line} {when}: column {n} has no width: {a:?}"
+        );
         assert!(
             b.0 >= a.2 - 0.5 || b.1 >= a.3 - 0.5,
             "{line} {when}: column {} at {b:?} is drawn over column {n} at {a:?}",
@@ -143,8 +146,10 @@ fn a_line_of_ruby_columns_is_laid_out_apart_and_as_tall_as_its_rows() {
         assert_apart(&doc, "#a", "first layout");
         assert_apart(&doc, "#b", "first layout");
     }
-    let rows: std::collections::BTreeSet<i32> =
-        columns(&list(300), "#a").iter().map(|c| c.1 as i32).collect();
+    let rows: std::collections::BTreeSet<i32> = columns(&list(300), "#a")
+        .iter()
+        .map(|c| c.1 as i32)
+        .collect();
     assert!(rows.len() > 1, "the narrow line wraps");
 }
 
@@ -154,7 +159,8 @@ fn a_translation_arriving_under_a_line_leaves_its_columns_in_place() {
         let mut doc = list(width);
         let before = columns(&doc, "#a");
         let en = id(&doc, "#a-en");
-        doc.mutate().set_inner_html(en, "So that means she is asking for sugar?");
+        doc.mutate()
+            .set_inner_html(en, "So that means she is asking for sugar?");
         doc.resolve(0.0);
         assert_apart(&doc, "#a", "after its translation");
         assert_apart(&doc, "#b", "after the other line's translation");
@@ -219,7 +225,8 @@ fn the_text_around_the_boxes_stays_where_it_was_painted() {
         "the lines hold the boxes ({boxes}px) and the text around them: {before:?}"
     );
     let above = id(&doc, "#above");
-    doc.mutate().set_inner_html(above, "One line.<br>And another.");
+    doc.mutate()
+        .set_inner_html(above, "One line.<br>And another.");
     doc.resolve(0.0);
     assert_eq!(advances(&doc), before);
 }
