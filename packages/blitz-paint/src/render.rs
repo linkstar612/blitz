@@ -1011,10 +1011,10 @@ impl ElementCx<'_, '_> {
             let (top, bottom) = ((self.clip.y0 - y) / d, (self.clip.y1 - y) / d);
             let lines = text_layout.layout.lines().filter(|line| {
                 let m = line.metrics();
-                let lean = (m.ascent + m.descent).max(m.line_height);
+                let (over, under) = (m.content_block_min_coord, m.content_block_max_coord);
+                let lean = (under - over).max(m.line_height);
                 !upright
-                    || ((m.baseline + m.descent + lean) as f64 >= top
-                        && (m.baseline - m.ascent - lean) as f64 <= bottom)
+                    || ((under + lean) as f64 >= top && (over - lean) as f64 <= bottom)
             });
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
