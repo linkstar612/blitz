@@ -800,12 +800,25 @@ impl ElementCx<'_, '_> {
                 };
                 let track_color = track_color.multiply_alpha(opacity);
                 if !is_invisible(track_color) {
-                    scene.fill(Fill::NonZero, self.transform, track_color, None, &track_rect);
+                    scene.fill(
+                        Fill::NonZero,
+                        self.transform,
+                        track_color,
+                        None,
+                        &track_rect,
+                    );
                 }
             }
 
             let this = ScrollbarRef { node_id, axis };
             let is_active = drag_target == Some(this);
+            // polyvox R-PMQ.10: wide under the finger that drags it.
+            let rect = if is_active && blitz_dom::node::touch_scrollbars() {
+                let wide = blitz_dom::node::TOUCH_DRAG_THICKNESS * self.scale;
+                Rect::new(rect.x1 - wide.max(rect.width()), rect.y0, rect.x1, rect.y1)
+            } else {
+                rect
+            };
             let is_hovered = hovered_thumb == Some(this);
             let color = match custom_thumb {
                 Some(base) if is_active => crate::color::blend_for_contrast(base, ACTIVE_CONTRAST),
@@ -944,7 +957,12 @@ impl ElementCx<'_, '_> {
                     let cursor = snaps.as_ref().map_or(cursor, |s| {
                         let line = s.line_at((cursor.y0 + cursor.y1) / 2.0);
                         let dx = s.dx_at(line, cursor.x0, false);
-                        parley::BoundingBox::new(cursor.x0 + dx, cursor.y0, cursor.x1 + dx, cursor.y1)
+                        parley::BoundingBox::new(
+                            cursor.x0 + dx,
+                            cursor.y0,
+                            cursor.x1 + dx,
+                            cursor.y1,
+                        )
                     });
                     let color = self.style.get_inherited_text().color;
                     let caret_color = match &self.style.get_inherited_ui().caret_color.0 {

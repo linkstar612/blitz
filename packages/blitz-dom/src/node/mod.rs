@@ -26,7 +26,10 @@ pub use element::{
     SpecialElementType, Status,
 };
 pub use node::*;
-pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
+pub use scrollbar::{
+    ScrollbarColor, ScrollbarRef, ScrollbarWidth, TOUCH_DRAG_THICKNESS, set_touch_scrollbars,
+    touch_scrollbars,
+};
 pub use stylo_data::ComputedStyleRef;
 #[cfg(feature = "svg")]
 pub use svg::{SvgImageData, SvgIntrinsicDimensions};

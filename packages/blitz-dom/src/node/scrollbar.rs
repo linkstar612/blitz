@@ -2,6 +2,8 @@
 //! [`Node`]. Geometry is shared between painting (blitz-paint) and thumb
 //! hit-testing so the two cannot drift.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use blitz_traits::node_id::NodeId;
 use kurbo::Rect as KurboRect;
 use taffy::AbsoluteAxis;
@@ -40,6 +42,32 @@ pub(crate) struct ScrollbarProbe {
 pub struct ScrollbarRef {
     pub node_id: NodeId,
     pub axis: AbsoluteAxis,
+}
+
+/// Where a touch screen's vertical thumbs end, in page px from the left, or NaN
+/// for the pointer scrollbar at the pane's edge (polyvox R-PMQ.10).
+static TOUCH_LANE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
+
+/// A thumb's width while a finger drags it, in CSS px.
+pub const TOUCH_DRAG_THICKNESS: f64 = 12.0;
+
+/// Draws vertical scrollbars for fingers: a thin thumb that ends at `x` at the
+/// latest, clear of the strip the system keeps for its own edge swipe, at
+/// least 48 px long, grabbed anywhere in the 40 px up to its right edge. A tap
+/// there still reaches the content; only a vertical drag takes the thumb.
+/// `None` is the pointer scrollbar (polyvox R-PMQ.10).
+pub fn set_touch_scrollbars(x: Option<f32>) {
+    TOUCH_LANE.store(x.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+}
+
+/// Whether [`set_touch_scrollbars`] is on.
+pub fn touch_scrollbars() -> bool {
+    touch_lane().is_some()
+}
+
+pub(crate) fn touch_lane() -> Option<f32> {
+    let x = f32::from_bits(TOUCH_LANE.load(Ordering::Relaxed));
+    (!x.is_nan()).then_some(x)
 }
 
 /// The computed value of `scrollbar-width` (css-scrollbars-1).
@@ -134,6 +162,10 @@ impl Node {
         const THIN_THUMB_THICKNESS: f64 = 6.0;
         const THUMB_MARGIN: f64 = 2.0;
         const MIN_THUMB_LENGTH: f64 = 32.0;
+        const TOUCH_THICKNESS: f64 = 4.0;
+        const MIN_TOUCH_LENGTH: f64 = 48.0;
+
+        let lane = touch_lane().filter(|_| axis == AbsoluteAxis::Vertical);
 
         let layout = self.final_layout();
         let scroll_extent = match axis {
@@ -145,6 +177,7 @@ impl Node {
         }
 
         let thickness = match self.scrollbar_width() {
+            _ if lane.is_some() => TOUCH_THICKNESS,
             ScrollbarWidth::Thin => THIN_THUMB_THICKNESS,
             _ => THUMB_THICKNESS,
         };
@@ -155,7 +188,11 @@ impl Node {
             AbsoluteAxis::Vertical => (port.height(), self.scroll_offset().y),
         };
         let thumb_len = (viewport_len * viewport_len / (viewport_len + scroll_extent))
-            .max(MIN_THUMB_LENGTH)
+            .max(if lane.is_some() {
+                MIN_TOUCH_LENGTH
+            } else {
+                MIN_THUMB_LENGTH
+            })
             .min(viewport_len);
         let progress = (scroll_offset / scroll_extent).clamp(0.0, 1.0);
         // Round a sub-pixel displacement up to a whole pixel so any nonzero
@@ -165,6 +202,11 @@ impl Node {
             start => start,
         };
 
+        let right = port.x1 - THUMB_MARGIN;
+        let right = match lane {
+            Some(x) => right.min(x as f64 - self.own_origin().x),
+            None => right,
+        };
         Some(match axis {
             AbsoluteAxis::Horizontal => KurboRect::new(
                 port.x0 + thumb_start,
@@ -173,12 +215,34 @@ impl Node {
                 port.y1 - THUMB_MARGIN,
             ),
             AbsoluteAxis::Vertical => KurboRect::new(
-                port.x1 - THUMB_MARGIN - thickness,
+                right - thickness,
                 port.y0 + thumb_start,
-                port.x1 - THUMB_MARGIN,
+                right,
                 port.y0 + thumb_start + thumb_len,
             ),
         })
+    }
+
+    /// The border box's corner in the page. `absolute_position` takes the
+    /// node's own scroll off too, which moves its content and not its box.
+    pub(crate) fn own_origin(&self) -> kurbo::Point {
+        let at = self.absolute_position(0.0, 0.0);
+        let scroll = self.scroll_offset();
+        kurbo::Point::new(at.x as f64 + scroll.x, at.y as f64 + scroll.y)
+    }
+
+    /// Whether a finger that went down at this point (in the node's border-box
+    /// coordinates) is on the vertical thumb (polyvox R-PMQ.10).
+    pub(crate) fn touch_thumb_at_local(&self, x: f64, y: f64) -> bool {
+        const GRAB: f64 = 40.0;
+        cfg!(feature = "scrollbars")
+            && touch_lane().is_some()
+            && self.wants_scrollbar(AbsoluteAxis::Vertical)
+            && self
+                .scrollbar_thumb(AbsoluteAxis::Vertical)
+                .is_some_and(|t| {
+                    KurboRect::new(t.x1 - GRAB, t.y0, t.x1, t.y1).contains(kurbo::Point::new(x, y))
+                })
     }
 
     /// Content px scrolled per thumb px dragged, for the given axis.
