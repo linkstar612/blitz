@@ -10,6 +10,8 @@ mod gradient;
 mod kurbo_css;
 mod layers;
 mod render;
+mod scroll_copy;
+mod settled;
 mod sizing;
 mod text;
 
@@ -17,7 +19,8 @@ use std::collections::HashMap;
 
 use anyrender::{PaintScene, Scene};
 use blitz_dom::{BaseDocument, NodeId, util::Color};
-use render::BlitzDomPainter;
+
+pub use scroll_copy::{HookedFrame, KeptFrame, Placement, ScrollCopy};
 
 const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
     feature = "font-embolden",
@@ -79,6 +82,25 @@ pub fn paint_scene(
     x_offset: u32,
     y_offset: u32,
 ) {
+    let offset = (x_offset as f64, y_offset as f64);
+    let widget_scenes = paint_custom_widgets(doc, scene, scale, offset);
+    let placement = Placement {
+        scale,
+        width,
+        height,
+        x_offset,
+        y_offset,
+    };
+    scroll_copy::paint_whole(scene, doc, placement, &widget_scenes);
+}
+
+/// The scene of every custom widget in the document.
+fn paint_custom_widgets(
+    doc: &mut BaseDocument,
+    scene: &mut impl PaintScene,
+    scale: f64,
+    offset: (f64, f64),
+) -> CustomWidgetSceneMap {
     // Run `.paint()` on every custom widget in the document (and all subdocuments) ahead of time.
     // This helps us avoid borrow-checker issues as we recurse down the tree (`.paint()` require `&mut self`).
     //
@@ -86,31 +108,10 @@ pub fn paint_scene(
     #[allow(unused_mut)]
     let mut custom_widget_scenes: CustomWidgetSceneMap = HashMap::new();
     #[cfg(feature = "custom-widget")]
-    build_custom_widget_scenes(
-        &mut custom_widget_scenes,
-        doc,
-        scene,
-        scale,
-        (x_offset as f64, y_offset as f64),
-    );
-
-    let generator = BlitzDomPainter::new(
-        doc,
-        scale,
-        width,
-        height,
-        x_offset as f64,
-        y_offset as f64,
-        &custom_widget_scenes,
-    );
-    generator.paint_scene(scene);
-
-    // println!(
-    //     "Rendered using {} clips (depth: {}) (wanted: {})",
-    //     CLIPS_USED.load(atomic::Ordering::SeqCst),
-    //     CLIP_DEPTH_USED.load(atomic::Ordering::SeqCst),
-    //     CLIPS_WANTED.load(atomic::Ordering::SeqCst)
-    // );
+    build_custom_widget_scenes(&mut custom_widget_scenes, doc, scene, scale, offset);
+    #[cfg(not(feature = "custom-widget"))]
+    let _ = (doc, scene, scale, offset);
+    custom_widget_scenes
 }
 
 #[cfg(feature = "custom-widget")]
@@ -204,7 +205,7 @@ fn process_custom_widget_node(
     }
 
     let style = (*node.stylo_element_data().primary_styles()?).clone();
-    let element = node.data.downcast_element_mut()?;
+    let element = node.data.downcast_element_painting()?;
     let widget_data = element.custom_widget_data_mut()?;
 
     let mut render_ctx = ProxyRenderContext {

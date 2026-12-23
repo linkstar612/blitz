@@ -168,6 +168,7 @@ impl BaseDocument {
             };
             data.scroll_offset.x += dx;
             data.scroll_offset.y += dy;
+            self.paint_log.damaged_resolves += 1;
         }
     }
 }

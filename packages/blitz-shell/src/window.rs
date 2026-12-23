@@ -8,7 +8,7 @@ use crate::convert_events::{
 use crate::event::{BlitzShellEvent, BlitzShellProxy, create_waker};
 use anyrender::WindowRenderer;
 use blitz_dom::Document;
-use blitz_paint::paint_scene;
+use blitz_paint::{HookedFrame, Placement, ScrollCopy};
 use blitz_traits::events::{
     BlitzPointerEvent, BlitzPointerId, BlitzWheelDelta, BlitzWheelEvent, MouseEventButton,
     MouseEventButtons, PointerCoords, PointerDetails, UiEvent,
@@ -269,6 +269,9 @@ pub struct View<Rend: WindowRenderer> {
     /// for this window since its last frame, and its frame number.
     trace_sample: frame_trace::FrameSample,
     trace_frame: u64,
+    /// polyvox R-PMQ.34: paints this window's frames, moving the last one when
+    /// the page only scrolled.
+    scroll_copy: ScrollCopy,
     /// polyvox-vrc R-OMQ.1: an animation frame waiting for the display's next
     /// refresh ([`next_animation_frame`]); the event loop asks for it in
     /// `about_to_wait` once due. Any frame that paints first clears it.
@@ -428,6 +431,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             last_frame_settled: false,
             trace_sample: frame_trace::FrameSample::default(),
             trace_frame: 0,
+            scroll_copy: ScrollCopy::default(),
             anim_frame_due: None,
             anim_frame_fired: None,
             frame_period: None,
@@ -800,19 +804,19 @@ impl<Rend: WindowRenderer> View<Rend> {
                 self.renderer
                     .set_size(width + sa.left + sa.right, height + sa.top + sa.bottom);
             }
+            let scroll_copy = &mut self.scroll_copy;
             self.renderer.render(|scene| {
                 // polyvox R-OZL.6: the paint walk's time. Custom widgets and
                 // the renderer's rasterization take theirs back out of it.
                 let trace = frame_trace::start();
-                paint_scene(
-                    scene,
-                    &mut inner,
+                let placement = Placement {
                     scale,
                     width,
                     height,
-                    insets.left,
-                    insets.top,
-                );
+                    x_offset: insets.left,
+                    y_offset: insets.top,
+                };
+                scroll_copy.paint(scene, &mut inner, placement, &mut HookedFrame);
                 frame_trace::end(Phase::Paint, trace);
             });
             if painted {

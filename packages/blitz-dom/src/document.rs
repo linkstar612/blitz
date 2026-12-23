@@ -328,6 +328,11 @@ pub struct BaseDocument {
     pub(crate) scrollbar_activity: HashMap<NodeId, Instant>,
     /// Whether and what kind of scroll animation is currently in progress
     pub(crate) scroll_animation: ScrollAnimationState,
+    /// The part of the user's scrolls smaller than a device pixel, kept for
+    /// the next one on the same target (polyvox R-PMQ.34).
+    pub(crate) scroll_carry: Option<(crate::scrolling::ScrollTarget, crate::Point<f64>)>,
+    /// What changed since the last paint (polyvox R-PMQ.34).
+    pub(crate) paint_log: crate::paint_changes::PaintLog,
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
@@ -557,6 +562,8 @@ impl BaseDocument {
             hovered_scrollbar: None,
             scrollbar_activity: HashMap::new(),
             scroll_animation: ScrollAnimationState::None,
+            scroll_carry: None,
+            paint_log: Default::default(),
             text_selection: TextSelection::default(),
         };
 
