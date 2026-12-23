@@ -241,6 +241,20 @@ fn touch_action_pan_axes(doc: &BaseDocument, node_id: NodeId) -> (bool, bool) {
     (allow_x, allow_y)
 }
 
+/// The scroller whose visible touch thumb the press went down on, from
+/// `target` outward (polyvox R-PMQ.10).
+fn touch_thumb_under_press(doc: &BaseDocument, target: NodeId) -> Option<NodeId> {
+    crate::node::scrollbar::touch_lane()?;
+    let at = doc.mousedown_position;
+    doc.node_chain(target).into_iter().find(|&id| {
+        doc.scrollbar_opacity(id) > 0.0 && {
+            let node = &doc.nodes[id];
+            let origin = node.own_origin();
+            node.touch_thumb_at_local(at.x as f64 - origin.x, at.y as f64 - origin.y)
+        }
+    })
+}
+
 pub(crate) fn handle_pointermove(
     doc: &mut BaseDocument,
     target: NodeId,
@@ -309,6 +323,21 @@ pub(crate) fn handle_pointermove(
                                 }
                             }
                         }
+                    }
+                }
+                // polyvox R-PMQ.10: a drag that began on a touch thumb moves
+                // the thumb, from where the finger went down.
+                PointerKind::Finger
+                    if dy.abs() >= dx.abs() && touch_thumb_under_press(doc, target).is_some() =>
+                {
+                    if let Some(node_id) = touch_thumb_under_press(doc, target) {
+                        doc.drag_mode = DragMode::ScrollbarDrag(ScrollbarDragState {
+                            scrollbar: ScrollbarRef {
+                                node_id,
+                                axis: AbsoluteAxis::Vertical,
+                            },
+                            last_pos: doc.mousedown_position.y,
+                        });
                     }
                 }
                 PointerKind::Finger => {
@@ -491,7 +520,9 @@ pub(crate) fn handle_pointerdown(
     // Scrollbar thumb drags take precedence over content interactions and
     // are not dispatched to the page (matching native scrollbars). A
     // faded-out thumb doesn't capture: the click goes to the content.
-    if button == MouseEventButton::Main {
+    // A finger takes a touch thumb once it drags (polyvox R-PMQ.10).
+    let finger = crate::node::scrollbar::touch_lane().is_some() && doc.touch_press.is_some();
+    if button == MouseEventButton::Main && !finger {
         let (_, probe) = doc.hit_with_scrollbar_parts(x, y);
         if let Some(scrollbar) = probe.thumb
             && doc.scrollbar_opacity(scrollbar.node_id) > 0.0

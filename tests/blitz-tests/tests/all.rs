@@ -120,6 +120,7 @@ mod text_selection_anonymous_block;
 mod text_transform;
 mod touch_action;
 mod touch_events;
+mod touch_scrollbar;
 mod transform_2d_subset;
 mod transform_viewport_scale;
 mod ua_stylesheet_order;
