@@ -56,8 +56,10 @@ impl Node {
                 // less than the tallest line's height.
                 let lean = layout
                     .lines()
-                    .map(|line| line.metrics())
-                    .map(|m| (m.content_block_max_coord - m.content_block_min_coord).max(m.line_height))
+                    .map(|line| {
+                        let m = line.metrics();
+                        (m.content_block_max_coord - m.content_block_min_coord).max(m.line_height)
+                    })
                     .fold(0.0f32, f32::max) as f64;
                 let lines = Rect::new(
                     0.0,
