@@ -527,6 +527,14 @@ impl LayoutPassState<'_> {
             // Atomic inlines (e.g. inline-block) establish independent formatting
             // contexts: their margins never collapse with their children's margins.
             vertical_margins_are_collapsible: taffy::Line::FALSE,
+            // The width of a box decides where its line breaks, so a height-only query
+            // still needs both axes of every box. Taffy answers for the requested axis
+            // alone: a column flex box asked for its height comes back zero wide, which
+            // measured any number of them as a single line (polyvox R-PLU.1).
+            axis: match inputs.axis {
+                RequestedAxis::Vertical => RequestedAxis::Both,
+                axis => axis,
+            },
             ..inputs
         };
 

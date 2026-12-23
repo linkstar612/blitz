@@ -68,6 +68,7 @@ mod line_break;
 mod link_cursor;
 mod link_rel_attribute;
 mod measure_clobber;
+mod measure_keeps_inline_boxes;
 mod measure_keeps_painted_lines;
 mod native_pointer_capture;
 mod native_pointer_id;
