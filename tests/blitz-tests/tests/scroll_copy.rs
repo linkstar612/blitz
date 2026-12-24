@@ -1,29 +1,157 @@
 //! A frame that only scrolled moves the picture it has and paints the strip
-//! that came in. The result is the picture a whole paint gives, byte for byte
-//! (polyvox R-PMQ.34).
+//! that came in. The result is the picture a whole paint gives (polyvox
+//! R-PMQ.34), but for the last digit where a color rounds ([`Page::off_by`]).
+//!
+//! [`Page::off_by`]: scroll_pages::Page
 //!
 //! Runs on vello_cpu, off screen: the kept frame, the move and the cleared
 //! damage are a buffer here and textures in the window renderer.
 
-use anyrender::{ImageRenderer as _, render_to_buffer};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use anyrender::{
+    Filter, Glyph, ImageRenderer as _, NormalizedCoord, PaintRef, PaintScene, RenderContext, Scene,
+};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::BaseDocument;
 use blitz_paint::{KeptFrame, Placement, ScrollCopy, paint_scene};
 use blitz_test_harness::scroll_pages::{self, Open, Surface};
 use blitz_traits::scroll_copy::{Frame, Move, PxRect, Refusal, Verdict};
+use kurbo::{Affine, Rect, Shape, Stroke, Vec2};
+use peniko::{BlendMode, Color, Fill, FontData, StyleRef};
 
-/// A window whose last frame is a buffer.
+/// What the painter gives: one picture, or two once it asked for the second.
+#[derive(Default)]
+struct Parts {
+    scenes: [Scene; 2],
+    split: Rc<Cell<bool>>,
+}
+
+impl Parts {
+    fn now(&mut self) -> &mut Scene {
+        &mut self.scenes[usize::from(self.split.get())]
+    }
+}
+
+impl RenderContext for Parts {}
+impl PaintScene for Parts {
+    fn reset(&mut self) {
+        self.now().reset()
+    }
+
+    fn push_layer(
+        &mut self,
+        fill: Fill,
+        blend: impl Into<BlendMode>,
+        alpha: f32,
+        transform: Affine,
+        clip: &impl Shape,
+        filter: Option<Arc<Filter>>,
+        backdrop_filter: Option<Arc<Filter>>,
+    ) {
+        self.now()
+            .push_layer(fill, blend, alpha, transform, clip, filter, backdrop_filter)
+    }
+
+    fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
+        self.now().push_clip_layer(fill, transform, clip)
+    }
+
+    fn pop_layer(&mut self) {
+        self.now().pop_layer()
+    }
+
+    fn stroke<'a>(
+        &mut self,
+        style: &Stroke,
+        transform: Affine,
+        brush: impl Into<PaintRef<'a>>,
+        brush_transform: Option<Affine>,
+        shape: &impl Shape,
+    ) {
+        self.now()
+            .stroke(style, transform, brush, brush_transform, shape)
+    }
+
+    fn fill<'a>(
+        &mut self,
+        style: Fill,
+        transform: Affine,
+        brush: impl Into<PaintRef<'a>>,
+        brush_transform: Option<Affine>,
+        shape: &impl Shape,
+    ) {
+        self.now()
+            .fill(style, transform, brush, brush_transform, shape)
+    }
+
+    fn draw_glyphs<'a, 's: 'a>(
+        &'s mut self,
+        font: &'a FontData,
+        font_size: f32,
+        hint: bool,
+        normalized_coords: &'a [NormalizedCoord],
+        embolden: Vec2,
+        style: impl Into<StyleRef<'a>>,
+        brush: impl Into<PaintRef<'a>>,
+        brush_alpha: f32,
+        transform: Affine,
+        glyph_transform: Option<Affine>,
+        glyphs: impl Iterator<Item = Glyph> + Clone,
+    ) {
+        self.now().draw_glyphs(
+            font,
+            font_size,
+            hint,
+            normalized_coords,
+            embolden,
+            style,
+            brush,
+            brush_alpha,
+            transform,
+            glyph_transform,
+            glyphs,
+        )
+    }
+
+    fn draw_box_shadow(
+        &mut self,
+        transform: Affine,
+        rect: Rect,
+        brush: Color,
+        radius: f64,
+        std_dev: f64,
+    ) {
+        self.now()
+            .draw_box_shadow(transform, rect, brush, radius, std_dev)
+    }
+}
+
+/// A window whose last frame is a buffer, or two of them.
 #[derive(Default)]
 struct Buffer {
     renderer: Option<(u32, u32, VelloCpuImageRenderer)>,
-    kept: Option<(u64, (u32, u32), Vec<u8>)>,
+    kept: Option<Kept>,
     frames: u64,
+    /// Whole frames painted as two pictures.
+    splits: usize,
+}
+
+struct Kept {
+    id: u64,
+    size: (u32, u32),
+    behind: Option<Vec<u8>>,
+    /// The picture that moves.
+    front: Vec<u8>,
 }
 
 struct Slot<'a> {
     frame: Frame,
     size: (u32, u32),
     kept: Option<&'a Vec<u8>>,
+    split: Rc<Cell<bool>>,
     keep: bool,
     /// The moved picture and the parts of it to paint.
     moved: Option<(Vec<u8>, Vec<PxRect>)>,
@@ -39,6 +167,11 @@ fn rows(r: PxRect, width: u32) -> impl Iterator<Item = std::ops::Range<usize>> {
 impl KeptFrame for Slot<'_> {
     fn frame(&self) -> Option<Frame> {
         Some(self.frame)
+    }
+
+    fn split(&mut self) -> bool {
+        self.split.set(true);
+        true
     }
 
     fn keep(&mut self) {
@@ -64,26 +197,22 @@ impl KeptFrame for Slot<'_> {
     }
 }
 
-impl Surface for Buffer {
-    fn next(
-        &mut self,
-        copy: &mut ScrollCopy,
-        doc: &mut BaseDocument,
-        at: Placement,
-    ) -> (Option<Verdict>, Vec<u8>) {
-        let size = (at.width, at.height);
-        self.frames += 1;
-        let kept = self.kept.take().filter(|(_, was, _)| *was == size);
-        let mut slot = Slot {
-            frame: Frame {
-                id: self.frames,
-                held: kept.as_ref().map(|(id, ..)| *id),
-            },
-            size,
-            kept: kept.as_ref().map(|(.., pixels)| pixels),
-            keep: false,
-            moved: None,
-        };
+/// `front` over `behind`, colors times alpha in both.
+fn over(front: &[u8], behind: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(front.len());
+    for (f, b) in front.chunks_exact(4).zip(behind.chunks_exact(4)) {
+        let through = 255 - u32::from(f[3]);
+        out.extend(
+            f.iter()
+                .zip(b)
+                .map(|(f, b)| f.saturating_add(((u32::from(*b) * through + 127) / 255) as u8)),
+        );
+    }
+    out
+}
+
+impl Buffer {
+    fn draw(&mut self, scene: Scene, size: (u32, u32)) -> Vec<u8> {
         if self
             .renderer
             .as_ref()
@@ -93,59 +222,141 @@ impl Surface for Buffer {
         }
         let (.., renderer) = self.renderer.as_mut().unwrap();
         renderer.reset();
-        let mut painted = Vec::new();
-        let mut verdict = None;
+        let mut pixels = Vec::new();
         renderer.render_to_vec(
-            |scene| verdict = copy.paint(scene, doc, at, &mut slot),
-            &mut painted,
+            |target| target.append_scene(scene, Affine::IDENTITY),
+            &mut pixels,
         );
-        let shown = match slot.moved.take() {
+        pixels
+    }
+}
+
+impl Surface for Buffer {
+    fn next(
+        &mut self,
+        copy: &mut ScrollCopy,
+        doc: &mut BaseDocument,
+        at: Placement,
+    ) -> (Option<Verdict>, Vec<u8>) {
+        let size = (at.width, at.height);
+        self.frames += 1;
+        let kept = self.kept.take().filter(|k| k.size == size);
+        let mut parts = Parts::default();
+        let mut slot = Slot {
+            frame: Frame {
+                id: self.frames,
+                held: kept.as_ref().map(|k| k.id),
+            },
+            size,
+            kept: kept.as_ref().map(|k| &k.front),
+            split: parts.split.clone(),
+            keep: false,
+            moved: None,
+        };
+        let verdict = copy.paint(&mut parts, doc, at, &mut slot);
+        let Slot {
+            frame, keep, moved, ..
+        } = slot;
+        let split = parts.split.get();
+        let [first, second] = parts.scenes;
+        let first = self.draw(first, size);
+        let (behind, front) = match moved {
             Some((mut next, damage)) => {
                 for r in damage.iter().flat_map(|r| rows(*r, size.0)) {
-                    next[r.clone()].copy_from_slice(&painted[r]);
+                    next[r.clone()].copy_from_slice(&first[r]);
                 }
-                next
+                (kept.and_then(|k| k.behind), next)
             }
-            None => painted,
+            None if split => {
+                self.splits += 1;
+                (Some(first), self.draw(second, size))
+            }
+            None => (None, first),
         };
-        if slot.keep {
-            self.kept = Some((slot.frame.id, size, shown.clone()));
+        let shown = match &behind {
+            Some(behind) => over(&front, behind),
+            None => front.clone(),
+        };
+        if keep {
+            self.kept = Some(Kept {
+                id: frame.id,
+                size,
+                behind,
+                front,
+            });
         }
         (verdict, shown)
     }
 
     fn whole(&mut self, doc: &mut BaseDocument, at: Placement) -> Vec<u8> {
-        render_to_buffer::<VelloCpuImageRenderer, _>(
-            |scene| paint_scene(scene, doc, at.scale, at.width, at.height, 0, 0),
-            at.width,
-            at.height,
-        )
+        let mut scene = Scene::new();
+        paint_scene(&mut scene, doc, at.scale, at.width, at.height, 0, 0);
+        self.draw(scene, (at.width, at.height))
     }
+}
+
+/// One test at a time: what changes on a page is counted for the process.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// No color of `shown` is further from `whole` than one rounding.
+fn assert_same(shown: &[u8], whole: Option<Vec<u8>>, width: u32) {
+    let whole = whole.expect("no scrollbar fades here");
+    let off = scroll_pages::difference(shown, &whole, width);
+    assert!(off.is_none_or(|(_, most, _)| most <= 1), "{off:?}");
 }
 
 #[test]
 fn a_moved_picture_is_the_whole_paint() {
+    let _alone = alone();
     let wrong = scroll_pages::run_all(&mut Buffer::default());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
 fn each_guard_paints_whole() {
+    let _alone = alone();
     let wrong = scroll_pages::run_guards(&mut Buffer::default());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A scroller over one color needs no second picture, whatever stands beside
+/// or over it.
+#[test]
+fn one_color_behind_is_one_picture() {
+    let _alone = alone();
+    let one = [
+        "cards",
+        "header",
+        "bar",
+        "floating key",
+        "under an empty layer",
+        "between bars",
+    ];
+    for page in scroll_pages::pages() {
+        let mut surface = Buffer::default();
+        if one.contains(&page.name) {
+            let run = scroll_pages::run(&mut surface, &page, 3.75);
+            assert!(run.moved > 5, "{}: {run:?}", page.name);
+            assert_eq!(surface.splits, 0, "{}", page.name);
+        }
+    }
 }
 
 /// The kept frame has to be the last one: a target that lost it (a resize, a
 /// resume, a skipped present) gets a whole paint, and the next scroll moves again.
 #[test]
 fn a_lost_frame_paints_whole_once() {
+    let _alone = alone();
     let page = &scroll_pages::pages()[0];
     let mut surface = Buffer::default();
     let mut open = Open::new(&page.html, 3.0);
     let mut scroll = |surface: &mut Buffer| {
         open.scroll(open.scroller, 0.0, 9.0);
         let (verdict, shown, whole) = open.frame(surface);
-        assert_eq!(Some(shown), whole);
+        assert_same(&shown, whole, open.at.width);
         verdict.unwrap()
     };
     assert_eq!(scroll(&mut surface), Verdict::Refused(Refusal::NoFrame));
@@ -154,10 +365,47 @@ fn a_lost_frame_paints_whole_once() {
     assert_eq!(scroll(&mut surface), Verdict::Refused(Refusal::NoFrame));
     assert!(matches!(scroll(&mut surface), Verdict::Copied { .. }));
     // A frame painted by someone else in between is not the last one either.
-    if let Some((id, ..)) = &mut surface.kept {
-        *id += 1000;
+    if let Some(kept) = &mut surface.kept {
+        kept.id += 1000;
     }
     assert_eq!(scroll(&mut surface), Verdict::Refused(Refusal::NoFrame));
+}
+
+/// What lies behind a list is painted once for a whole scroll, and again when
+/// something on the page changed.
+#[test]
+fn what_is_behind_is_painted_once() {
+    let _alone = alone();
+    let pages = scroll_pages::pages();
+    let page = pages.iter().find(|p| p.name == "a sky behind glass");
+    let mut surface = Buffer::default();
+    let mut open = Open::new(&page.expect("the page").html, 3.0);
+    let mut scroll = |surface: &mut Buffer, open: &mut Open| {
+        open.scroll(open.scroller, 0.0, 9.0);
+        open.frame(surface).0.unwrap()
+    };
+    assert_eq!(
+        scroll(&mut surface, &mut open),
+        Verdict::Refused(Refusal::NoFrame)
+    );
+    for _ in 0..4 {
+        let moved = scroll(&mut surface, &mut open);
+        assert!(matches!(moved, Verdict::Copied { .. }), "{moved:?}");
+    }
+    assert_eq!(surface.splits, 1);
+    let title = open.harness.base().query_selector("#h").unwrap().unwrap();
+    let text = open.harness.base().get_node(title).unwrap().children[0];
+    open.harness
+        .base_mut()
+        .mutate()
+        .set_node_text(text, "Another");
+    let changed = scroll(&mut surface, &mut open);
+    assert!(matches!(changed, Verdict::Refused(_)), "{changed:?}");
+    assert!(matches!(
+        scroll(&mut surface, &mut open),
+        Verdict::Copied { .. }
+    ));
+    assert_eq!(surface.splits, 2);
 }
 
 struct Tile {
@@ -196,6 +444,7 @@ impl blitz_dom::Widget for Tile {
 /// or that changed, is painted again.
 #[test]
 fn a_widget_moves_only_while_it_says_nothing_changed() {
+    let _alone = alone();
     let row = "<div class='w'><object id='w' style='display:block; width:120px; height:60px'></object></div>";
     let lines = "<div style='height:30px'>A line</div>".repeat(60);
     let html = format!(
@@ -217,7 +466,7 @@ fn a_widget_moves_only_while_it_says_nothing_changed() {
         let mut scroll = |by: f64| {
             open.scroll(open.scroller, 0.0, by);
             let (verdict, shown, whole) = open.frame(&mut surface);
-            assert_eq!(Some(shown), whole);
+            assert_same(&shown, whole, open.at.width);
             verdict.unwrap()
         };
         scroll(2.0);
@@ -242,6 +491,7 @@ fn a_widget_moves_only_while_it_says_nothing_changed() {
 /// remainder is carried, and the offset is always on a device pixel.
 #[test]
 fn small_scrolls_add_up_on_whole_pixels() {
+    let _alone = alone();
     let page = &scroll_pages::pages()[0];
     for scale in scroll_pages::SCALES {
         let mut open = Open::new(&page.html, scale);

@@ -1,5 +1,7 @@
 //! All integration tests are compiled into this single test binary because linking
 //! one binary per file dominates build time. New test files must be added here.
+//! `scroll_copy.rs` is a binary of its own: a page that restyles in another
+//! test's thread makes its next frame paint whole.
 
 mod accessibility_hidden;
 mod accessibility_roles;
@@ -55,7 +57,6 @@ mod resize_restyle;
 mod rotate_z_axis;
 mod scoped_query_selector;
 mod scroll_clamp;
-mod scroll_copy;
 mod scroll_under_transform;
 mod scrollbar_drag;
 mod scrollbars;
@@ -86,7 +87,7 @@ fn all_test_files_are_included() {
             continue;
         }
         let name = path.file_stem().unwrap().to_str().unwrap();
-        if name != "all" {
+        if name != "all" && name != "scroll_copy" {
             assert!(
                 listed.contains(&format!("\nmod {name};")),
                 "tests/{name}.rs is not listed in tests/all.rs"

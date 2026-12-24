@@ -7,6 +7,12 @@
 //! the kept frame. Neither can name the other's types and anyrender's traits
 //! carry no such call, so an embedder whose renderer can do it fills in
 //! [`Hooks`] once at startup. Without hooks every frame is painted whole.
+//!
+//! A page that shows a picture or a gradient behind its scroller cannot move
+//! one picture: what is behind stays. There the painter splits the frame
+//! ([`Hooks::split`]): what lies behind the content is one picture and stands
+//! still, the content and what lies over it is a second one, on clear, and
+//! that one moves (polyvox R-POJ.7).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -64,7 +70,8 @@ pub struct Frame {
 
 /// Build this frame from frame `base`: every pixel is that frame's, except
 /// that `dest` takes the pixels `dy` rows further down (up when negative),
-/// and `damage` is cleared for the scene to paint.
+/// and `damage` is cleared for the scene to paint. Of a split frame the second
+/// picture moves and is painted, the first one stays as it is.
 #[derive(Clone, Copy, Debug)]
 pub struct Move<'a> {
     pub base: u64,
@@ -79,6 +86,10 @@ pub struct Move<'a> {
 pub struct Hooks {
     /// The frame being painted, `None` when this window's target cannot be kept.
     pub frame: fn() -> Option<Frame>,
+    /// What the scene is given from here on is a second picture, over the one
+    /// of what it was given so far. `false`: this target takes one picture, and
+    /// both end up in it.
+    pub split: fn() -> bool,
     /// Keep this frame's pixels once it is painted.
     pub keep: fn(),
     /// Move the kept frame. `false`: paint whole, nothing was moved.
@@ -147,7 +158,7 @@ refusals! {
     /// The scroller, or something above it, is transformed, faded, filtered,
     /// masked or clipped to a shape that cuts its content.
     Effect => "effect",
-    /// What lies behind the content is not one color.
+    /// Content of the scroller is painted behind other things, or out of its box.
     Backdrop => "backdrop",
     /// The strip, or what lies over the scroller, is as large as painting whole.
     TooLarge => "large",

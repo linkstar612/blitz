@@ -31,6 +31,8 @@ const FLATTEN_TOLERANCE: f64 = 0.25;
 /// The tolerance the renderer adapters turn shapes into curves with.
 const SHAPE_TOLERANCE: f64 = 0.1;
 const GRID: f64 = 1024.0;
+/// Smaller than any step between two places a line can be at.
+const PAST_HALF: f64 = 1.0 / 16_777_216.0;
 
 /// `v` on the grid.
 pub(crate) fn settle(v: f64) -> f64 {
@@ -49,6 +51,13 @@ fn split(transform: Affine) -> (Affine, Affine) {
         Affine::new([a, b, c, d, 0.0, 0.0]),
         Affine::translate((settle(e), settle(f))),
     )
+}
+
+/// The translation of a run of glyphs. The renderer rounds a hinted line's row,
+/// and a line on half a row goes away from zero: down the surface, but up once
+/// it is above the first row. A hair past the half it goes down everywhere.
+fn settle_run(translation: Affine) -> Affine {
+    translation.then_translate(Vec2::new(0.0, PAST_HALF))
 }
 
 fn settle_path(linear: Affine, path: impl IntoIterator<Item = PathEl>) -> BezPath {
@@ -87,6 +96,8 @@ pub(crate) struct Settled<'s, S> {
     /// Device rectangles, from the surface's origin, of what the renderer
     /// colors by absolute position.
     pub(crate) unsettled: Vec<Rect>,
+    /// What each open layer lets through, innermost last.
+    clips: Vec<Rect>,
 }
 
 impl<'s, S: PaintScene> Settled<'s, S> {
@@ -94,7 +105,17 @@ impl<'s, S: PaintScene> Settled<'s, S> {
         Self {
             inner,
             unsettled: Vec::new(),
+            clips: Vec::new(),
         }
+    }
+
+    fn clipped(&self, bounds: Rect) -> Rect {
+        self.clips.last().map_or(bounds, |c| c.intersect(bounds))
+    }
+
+    fn open_layer(&mut self, transform: Affine, clip: &impl Shape) {
+        let shown = self.clipped(transform.transform_rect_bbox(clip.bounding_box()));
+        self.clips.push(shown);
     }
 
     /// Writes `bounds` down unless `brush` draws the same wherever a whole
@@ -108,7 +129,8 @@ impl<'s, S: PaintScene> Settled<'s, S> {
             }
             _ => false,
         };
-        if !settled {
+        let bounds = self.clipped(bounds);
+        if !settled && !bounds.is_zero_area() {
             self.unsettled.push(bounds);
         }
     }
@@ -179,6 +201,7 @@ impl<S: PaintScene> PaintScene for Settled<'_, S> {
         filter: Option<Arc<Filter>>,
         backdrop_filter: Option<Arc<Filter>>,
     ) {
+        self.open_layer(transform, clip);
         // A filter is scaled by the transform it is pushed with.
         if filter.is_some() || backdrop_filter.is_some() {
             self.unsettled
@@ -201,6 +224,7 @@ impl<S: PaintScene> PaintScene for Settled<'_, S> {
     }
 
     fn push_clip_layer(&mut self, fill: Fill, transform: Affine, clip: &impl Shape) {
+        self.open_layer(transform, clip);
         let (linear, translation) = split(transform);
         match settle_rect(linear, clip) {
             Some(rect) => self.inner.push_clip_layer(fill, translation, &rect),
@@ -212,6 +236,7 @@ impl<S: PaintScene> PaintScene for Settled<'_, S> {
     }
 
     fn pop_layer(&mut self) {
+        self.clips.pop();
         self.inner.pop_layer()
     }
 
@@ -285,7 +310,7 @@ impl<S: PaintScene> PaintScene for Settled<'_, S> {
             style,
             brush,
             brush_alpha,
-            translation * linear,
+            settle_run(translation) * linear,
             glyph_transform,
             glyphs,
         )
@@ -308,6 +333,26 @@ impl<S: PaintScene> PaintScene for Settled<'_, S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A line on half a row lands on the same row of the page whether that row
+    /// is on the surface or above it.
+    #[test]
+    fn a_line_on_half_a_row_moves_with_the_page() {
+        for baseline in [73.5, 220.5, 18.375, 40.0, 40.4999, 40.501] {
+            let row = |scrolled: f64| {
+                let (linear, translation) = split(Affine::translate((17.25, 6.0 - scrolled)));
+                let at = settle_run(translation) * linear * Affine::translate((0.0, baseline));
+                at.as_coeffs()[5].round() + scrolled
+            };
+            for scrolled in 1..400 {
+                assert_eq!(
+                    row(f64::from(scrolled)),
+                    row(0.0),
+                    "{baseline} by {scrolled}"
+                );
+            }
+        }
+    }
 
     /// Every coordinate handed to the renderer is exact in `f32`, and a whole
     /// number of pixels moves it by exactly that many.

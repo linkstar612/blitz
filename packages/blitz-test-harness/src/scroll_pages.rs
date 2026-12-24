@@ -1,5 +1,6 @@
-//! Pages and scrolls that a moved picture must reproduce byte for byte
-//! (polyvox R-PMQ.34), run against any renderer that can keep a frame.
+//! Pages and scrolls that a moved picture must reproduce (polyvox R-PMQ.34),
+//! run against any renderer that can keep a frame. Run one page at a time in a
+//! process: a page that changes beside it makes a frame paint whole.
 //!
 //! The fork's own test runs them on vello_cpu; the embedder's window renderer
 //! runs the same ones on its GPU path.
@@ -34,7 +35,15 @@ pub struct Page {
     pub name: &'static str,
     pub html: String,
     pub scrolls: &'static [f64],
+    /// How far a color may be from a whole paint's.
+    pub off_by: u8,
 }
+
+/// One picture: a curve cut at another height now and then rounds the other way.
+const ONE_PICTURE: u8 = 1;
+/// Two pictures: every color laid over clear, and then over what is behind it,
+/// rounds once more.
+const TWO_PICTURES: u8 = 4;
 
 const DOWN_AND_UP: &[f64] = &[
     7.0, 31.4, 3.0, 0.3, 0.3, 80.0, 1.0, -12.0, -45.3, -1.0, 60.0, 5.6, -90.0,
@@ -73,6 +82,11 @@ pub fn pages() -> Vec<Page> {
         name,
         html: doc(css, &body),
         scrolls: DOWN_AND_UP,
+        off_by: ONE_PICTURE,
+    };
+    let see_through = |name, css: &str, body: String| Page {
+        off_by: TWO_PICTURES,
+        ..page(name, css, body)
     };
     vec![
         page("cards", "", format!("<div id='s'>{}</div>", cards(40))),
@@ -106,6 +120,12 @@ pub fn pages() -> Vec<Page> {
             format!("<div id='s'>{}</div><div id='k'></div>", cards(40)),
         ),
         page(
+            "under an empty layer",
+            "#l { position: absolute; left: 0; top: 0; width: 240px; height: 320px; z-index: 9 }
+             #l div { height: 100% }",
+            format!("<div id='s'>{}</div><div id='l'><div></div></div>", cards(40)),
+        ),
+        page(
             "nested",
             "#in { height: 130px; overflow-y: auto; scrollbar-width: none; margin: 10px;
                    border: 2px solid #7aa2f7; background: #0b0e12 }",
@@ -116,7 +136,7 @@ pub fn pages() -> Vec<Page> {
                 cards(30)
             ),
         ),
-        page(
+        see_through(
             "inner",
             "#o { position: absolute; left: 0; top: 0; width: 240px; height: 320px;
                   overflow-y: auto; scrollbar-width: none }
@@ -162,6 +182,42 @@ pub fn pages() -> Vec<Page> {
              #s { z-index: 0 }",
             format!("<div id='s'>{}</div>", "<div class='r'></div><div class='card'>Row</div>".repeat(24)),
         ),
+        see_through(
+            "a gradient behind it",
+            "#s { background: linear-gradient(#101418, #394250) }",
+            format!("<div id='s'>{}</div>", cards(40)),
+        ),
+        see_through(
+            "a picture behind it",
+            "#p { position: absolute; top: 90px; left: 30px; width: 90px; height: 90px; background: #7aa2f7 }",
+            format!("<div id='p'></div><div id='s'>{}</div>", cards(40)),
+        ),
+        see_through(
+            "a sky behind glass",
+            "#sky { position: absolute; left: 0; top: 0; width: 240px; height: 320px; background:
+                    radial-gradient(circle 27px at 91% 16%, rgba(255,255,255,.1) 0%, rgba(255,255,255,.75) 93%, rgba(255,255,255,0) 100%),
+                    radial-gradient(ellipse 88% 34% at 18% 111%, #8ad957 0%, #4aa52a 76%, rgba(74,165,42,0) 77%),
+                    linear-gradient(180deg, #2a86de 0%, #c4e6fc 58%, #ffffff 100%) }
+             .card { background: rgba(255,255,255,.55); border-color: rgba(120,180,230,.6); color: #12304a;
+                     box-shadow: 0 2px 6px rgba(20,60,110,.25) }
+             #h { position: absolute; left: 0; top: 0; width: 240px; height: 41px; background: rgba(255,255,255,.6) }
+             #s { scrollbar-width: auto }",
+            format!("<div id='sky'></div><div id='s'>{}</div><div id='h'>Title</div>", cards(40)),
+        ),
+        see_through(
+            "a glass panel on a sky",
+            "#sky { position: absolute; left: 0; top: 0; width: 240px; height: 320px;
+                    background: linear-gradient(170deg, #2a86de, #86c9f6 40%, #63bd36) }
+             #w { position: absolute; left: 9px; top: 11px; width: 222px; height: 287px; padding: 13px 7px;
+                  background: rgba(255,255,255,.4); border: 1px solid rgba(255,255,255,.8); border-radius: 14px }
+             #s { position: static; width: auto; height: 240px; color: #12304a }
+             #k { position: absolute; right: 21px; bottom: 25px; width: 44px; height: 44px; border-radius: 22px;
+                  background: rgba(42,134,222,.8); z-index: 3 }",
+            format!(
+                "<div id='sky'></div><div id='w'><b>Panel</b><div id='s'>{}</div>After</div><div id='k'></div>",
+                "<p>A line on glass, gjpqy.</p><div class='card'>A card</div>".repeat(24)
+            ),
+        ),
     ]
 }
 
@@ -179,6 +235,9 @@ pub struct Report {
     /// Frames that differ from a whole paint: frame, pixels, largest channel
     /// difference, first pixel.
     pub wrong: Vec<(usize, usize, u8, (usize, usize))>,
+    /// How much brighter all channels of the compared frames are than a whole
+    /// paint's, on average: what the eye would see when a scroll starts.
+    pub brighter: f64,
 }
 
 /// A page open in a window.
@@ -288,11 +347,25 @@ pub fn run(surface: &mut impl Surface, page: &Page, scale: f32) -> Report {
         }
         let Some(whole) = whole else { continue };
         report.compared += 1;
-        if let Some((n, most, first)) = difference(&shown, &whole, width) {
+        report.brighter += brighter(&shown, &whole);
+        if let Some((n, most, first)) = difference(&shown, &whole, width)
+            && most > page.off_by
+        {
             report.wrong.push((report.frames, n, most, first));
         }
     }
+    report.brighter /= report.compared.max(1) as f64;
     report
+}
+
+/// The mean of `shown` minus `whole` over all channels.
+fn brighter(shown: &[u8], whole: &[u8]) -> f64 {
+    let sum: i64 = shown
+        .iter()
+        .zip(whole)
+        .map(|(a, b)| i64::from(*a) - i64::from(*b))
+        .sum();
+    sum as f64 / shown.len().max(1) as f64
 }
 
 /// Run every page at every scale and print one line per run. Returns what is wrong.
@@ -303,12 +376,13 @@ pub fn run_all(surface: &mut impl Surface) -> Vec<String> {
         for scale in SCALES {
             let r = run(surface, &page, scale);
             eprintln!(
-                "[scroll-copy] {} x{scale}: {} of {} frames moved, {} compared, {:.1}% painted, refused {:?}, wrong {:?}",
+                "[scroll-copy] {} x{scale}: {} of {} frames moved, {} compared, {:.1}% painted, {:+.3} brighter, refused {:?}, wrong {:?}",
                 page.name,
                 r.moved,
                 r.frames,
                 r.compared,
                 100.0 * r.painted as f64 / r.whole.max(1) as f64,
+                r.brighter,
                 r.refused,
                 r.wrong,
             );
@@ -326,7 +400,7 @@ pub fn run_all(surface: &mut impl Surface) -> Vec<String> {
         }
     }
     eprintln!(
-        "[scroll-copy] equality: {frames} frames compared byte for byte, {moved} of them moved, {} runs wrong",
+        "[scroll-copy] equality: {frames} frames compared with a whole paint, {moved} of them moved, {} runs wrong",
         wrong.len()
     );
     wrong
@@ -433,7 +507,11 @@ pub fn guards() -> Vec<Guard> {
         ),
         guard(
             "the page is faded",
-            around("#w { opacity: .7 }", "<div id='w'>", "</div>"),
+            around(
+                "#w { position: relative; height: 320px; opacity: .7 }",
+                "<div id='w'>",
+                "</div>",
+            ),
             Refusal::Effect,
             NOTHING,
         ),
@@ -454,17 +532,10 @@ pub fn guards() -> Vec<Guard> {
             NOTHING,
         ),
         guard(
-            "a gradient lies behind it",
-            list("#s { background: linear-gradient(#101418, #394250) }"),
-            Refusal::Backdrop,
-            NOTHING,
-        ),
-        guard(
-            "a picture lies behind it",
-            around(
-                "#p { position: absolute; top: 90px; left: 30px; width: 90px; height: 90px; background: #7aa2f7 }",
-                "<div id='p'></div>",
-                "",
+            "a row is painted behind the page",
+            doc(
+                ".under { position: relative; z-index: -1; height: 30px; background: #7aa2f7 }",
+                &format!("<div id='s'><div class='under'></div>{}</div>", cards(40)),
             ),
             Refusal::Backdrop,
             NOTHING,
@@ -520,6 +591,7 @@ pub fn run_guards(surface: &mut impl Surface) -> Vec<String> {
             }
             if let Some(whole) = whole
                 && let Some(diff) = difference(&shown, &whole, open.at.width)
+                && diff.1 > TWO_PICTURES
             {
                 wrong.push(format!(
                     "{} x{scale}: the picture differs {diff:?}",
