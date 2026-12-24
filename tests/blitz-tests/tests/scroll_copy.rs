@@ -327,7 +327,14 @@ fn each_guard_paints_whole() {
 #[test]
 fn one_color_behind_is_one_picture() {
     let _alone = alone();
-    let one = ["cards", "header", "bar", "floating key", "between bars"];
+    let one = [
+        "cards",
+        "header",
+        "bar",
+        "floating key",
+        "under an empty layer",
+        "between bars",
+    ];
     for page in scroll_pages::pages() {
         let mut surface = Buffer::default();
         if one.contains(&page.name) {

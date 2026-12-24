@@ -7,11 +7,26 @@
 //! neighbor's shadow out of it.
 
 use kurbo::Rect;
+use style::values::computed::{BorderStyle, OutlineStyle};
 use style::values::generics::effects::Filter;
 
 use crate::Node;
 
 impl Node {
+    /// The width of the outline this box draws, in CSS pixels. One that was
+    /// never set still has a width, `medium`, and only its style says so.
+    pub fn drawn_outline(&self) -> f64 {
+        let Some(style) = self.primary_styles() else {
+            return 0.0;
+        };
+        let outline = style.get_outline();
+        match outline.outline_style {
+            OutlineStyle::Auto
+            | OutlineStyle::BorderStyle(BorderStyle::None | BorderStyle::Hidden) => 0.0,
+            OutlineStyle::BorderStyle(_) => outline.outline_width.0.to_f64_px(),
+        }
+    }
+
     /// Everything this box paints itself, without its children, in device
     /// pixels from its border box origin and before its own transform. Never
     /// too small; it may be a little large.
@@ -40,7 +55,7 @@ impl Node {
             ink = ink.union(cast);
         }
 
-        let outline = style.get_outline().outline_width.0.to_f64_px() * scale;
+        let outline = self.drawn_outline() * scale;
         if outline > 0.0 {
             ink = ink.union(border_box.inflate(outline, outline));
         }

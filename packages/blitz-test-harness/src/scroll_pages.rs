@@ -120,6 +120,12 @@ pub fn pages() -> Vec<Page> {
             format!("<div id='s'>{}</div><div id='k'></div>", cards(40)),
         ),
         page(
+            "under an empty layer",
+            "#l { position: absolute; left: 0; top: 0; width: 240px; height: 320px; z-index: 9 }
+             #l div { height: 100% }",
+            format!("<div id='s'>{}</div><div id='l'><div></div></div>", cards(40)),
+        ),
+        page(
             "nested",
             "#in { height: 130px; overflow-y: auto; scrollbar-width: none; margin: 10px;
                    border: 2px solid #7aa2f7; background: #0b0e12 }",

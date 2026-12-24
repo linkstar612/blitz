@@ -5,7 +5,6 @@ use blitz_dom::{Node, NodeId};
 use kurbo::{Affine, BezPath, Rect};
 use style::properties::ComputedValues;
 use style::properties::generated::longhands::background_clip::single_value::computed_value::T as BackgroundClip;
-use style::values::computed::OutlineStyle;
 use style::values::computed::basic_shape::ClipPath;
 use style::values::generics::image::GenericImage;
 
@@ -44,13 +43,11 @@ impl BlitzDomPainter<'_, '_> {
             return true;
         };
         let border = node.final_layout().border;
-        let outline = style.get_outline();
         background_alpha(&style) == 0.0
             && !has_background_image(&style)
             && [border.left, border.right, border.top, border.bottom] == [0.0; 4]
             && style.get_effects().box_shadow.0.is_empty()
-            && (outline.outline_width.0.to_f64_px() == 0.0
-                || matches!(outline.outline_style, OutlineStyle::Auto))
+            && node.drawn_outline() == 0.0
             && !has_own_content(node)
     }
 
