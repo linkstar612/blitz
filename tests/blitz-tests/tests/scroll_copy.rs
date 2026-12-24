@@ -1,6 +1,7 @@
 //! A frame that only scrolled moves the picture it has and paints the strip
 //! that came in. The result is the picture a whole paint gives, byte for byte
-//! (polyvox R-PMQ.34).
+//! (polyvox R-PMQ.34). A page in two pictures may be 2 of 255 off: one more
+//! rounding where one lies over the other (polyvox R-POJ.7).
 //!
 //! Runs on vello_cpu, off screen: the kept frame, the move and the cleared
 //! damage are a buffer here and textures in the window renderer.
