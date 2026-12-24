@@ -184,9 +184,24 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         event.is_finger() && self.doc.inner().touch_press.is_some()
     }
 
+    /// polyvox R-PNJ.1: on X11 the first finger moves the core pointer too, so
+    /// winit reports a mouse move before every move of that finger, with the
+    /// finger's button held. Read as a mouse drag it armed a text selection
+    /// 2 px in, and the pan a finger starts 8 px in never began: nothing
+    /// scrolled by touch on a Steam Deck. A mouse move while a finger is down
+    /// is that echo.
+    fn is_echo_of_a_finger(&self, event: &BlitzPointerEvent) -> bool {
+        event.is_mouse() && self.doc.inner().touch_press.is_some()
+    }
+
     pub fn handle_ui_event(&mut self, event: UiEvent) {
         if let UiEvent::PointerLeave(data) = &event {
             self.handle_pointer_leave(data);
+            return;
+        }
+        if let UiEvent::PointerMove(data) = &event
+            && self.is_echo_of_a_finger(data)
+        {
             return;
         }
         let doc = self.doc.inner();
@@ -217,7 +232,9 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 // polyvox R-OLR.2: a lone finger going down starts a fresh
                 // gesture, so a press whose lift never arrived cannot hold
                 // hover where it was.
-                if event.is_finger() && fingers <= 1 {
+                // polyvox R-PNJ.1: a mouse button is no finger's echo, so it
+                // ends such a press too and the mouse moves again.
+                if (event.is_finger() && fingers <= 1) || event.is_mouse() {
                     self.doc.inner_mut().touch_press = None;
                 }
                 if !self.finger_is_held(event) {
