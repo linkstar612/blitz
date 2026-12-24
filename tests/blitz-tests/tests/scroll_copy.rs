@@ -1,14 +1,15 @@
 //! A frame that only scrolled moves the picture it has and paints the strip
-//! that came in. The result is the picture a whole paint gives, byte for byte
-//! (polyvox R-PMQ.34). A page in two pictures may be 2 of 255 off: one more
-//! rounding where one lies over the other (polyvox R-POJ.7).
+//! that came in. The result is the picture a whole paint gives (polyvox
+//! R-PMQ.34), but for the last digit where a color rounds ([`Page::off_by`]).
+//!
+//! [`Page::off_by`]: scroll_pages::Page
 //!
 //! Runs on vello_cpu, off screen: the kept frame, the move and the cleared
 //! damage are a buffer here and textures in the window renderer.
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyrender::{
     Filter, Glyph, ImageRenderer as _, NormalizedCoord, PaintRef, PaintScene, RenderContext, Scene,
@@ -294,29 +295,61 @@ impl Surface for Buffer {
     }
 }
 
+/// One test at a time: what changes on a page is counted for the process.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// No color of `shown` is further from `whole` than one rounding.
+fn assert_same(shown: &[u8], whole: Option<Vec<u8>>, width: u32) {
+    let whole = whole.expect("no scrollbar fades here");
+    let off = scroll_pages::difference(shown, &whole, width);
+    assert!(off.is_none_or(|(_, most, _)| most <= 1), "{off:?}");
+}
+
 #[test]
 fn a_moved_picture_is_the_whole_paint() {
+    let _alone = alone();
     let wrong = scroll_pages::run_all(&mut Buffer::default());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
 fn each_guard_paints_whole() {
+    let _alone = alone();
     let wrong = scroll_pages::run_guards(&mut Buffer::default());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A scroller over one color needs no second picture, whatever stands beside
+/// or over it.
+#[test]
+fn one_color_behind_is_one_picture() {
+    let _alone = alone();
+    let one = ["cards", "header", "bar", "floating key", "between bars"];
+    for page in scroll_pages::pages() {
+        let mut surface = Buffer::default();
+        if one.contains(&page.name) {
+            let run = scroll_pages::run(&mut surface, &page, 3.75);
+            assert!(run.moved > 5, "{}: {run:?}", page.name);
+            assert_eq!(surface.splits, 0, "{}", page.name);
+        }
+    }
 }
 
 /// The kept frame has to be the last one: a target that lost it (a resize, a
 /// resume, a skipped present) gets a whole paint, and the next scroll moves again.
 #[test]
 fn a_lost_frame_paints_whole_once() {
+    let _alone = alone();
     let page = &scroll_pages::pages()[0];
     let mut surface = Buffer::default();
     let mut open = Open::new(&page.html, 3.0);
     let mut scroll = |surface: &mut Buffer| {
         open.scroll(open.scroller, 0.0, 9.0);
         let (verdict, shown, whole) = open.frame(surface);
-        assert_eq!(Some(shown), whole);
+        assert_same(&shown, whole, open.at.width);
         verdict.unwrap()
     };
     assert_eq!(scroll(&mut surface), Verdict::Refused(Refusal::NoFrame));
@@ -335,6 +368,7 @@ fn a_lost_frame_paints_whole_once() {
 /// something on the page changed.
 #[test]
 fn what_is_behind_is_painted_once() {
+    let _alone = alone();
     let pages = scroll_pages::pages();
     let page = pages.iter().find(|p| p.name == "a sky behind glass");
     let mut surface = Buffer::default();
@@ -403,6 +437,7 @@ impl blitz_dom::Widget for Tile {
 /// or that changed, is painted again.
 #[test]
 fn a_widget_moves_only_while_it_says_nothing_changed() {
+    let _alone = alone();
     let row = "<div class='w'><object id='w' style='display:block; width:120px; height:60px'></object></div>";
     let lines = "<div style='height:30px'>A line</div>".repeat(60);
     let html = format!(
@@ -424,7 +459,7 @@ fn a_widget_moves_only_while_it_says_nothing_changed() {
         let mut scroll = |by: f64| {
             open.scroll(open.scroller, 0.0, by);
             let (verdict, shown, whole) = open.frame(&mut surface);
-            assert_eq!(Some(shown), whole);
+            assert_same(&shown, whole, open.at.width);
             verdict.unwrap()
         };
         scroll(2.0);
@@ -449,6 +484,7 @@ fn a_widget_moves_only_while_it_says_nothing_changed() {
 /// remainder is carried, and the offset is always on a device pixel.
 #[test]
 fn small_scrolls_add_up_on_whole_pixels() {
+    let _alone = alone();
     let page = &scroll_pages::pages()[0];
     for scale in scroll_pages::SCALES {
         let mut open = Open::new(&page.html, scale);

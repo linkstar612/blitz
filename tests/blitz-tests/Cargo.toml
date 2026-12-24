@@ -43,3 +43,7 @@ path = "lib.rs"
 [[test]]
 name = "all"
 path = "tests/all.rs"
+
+[[test]]
+name = "scroll_copy"
+path = "tests/scroll_copy.rs"

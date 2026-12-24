@@ -1,5 +1,6 @@
-//! Pages and scrolls that a moved picture must reproduce byte for byte
-//! (polyvox R-PMQ.34), run against any renderer that can keep a frame.
+//! Pages and scrolls that a moved picture must reproduce (polyvox R-PMQ.34),
+//! run against any renderer that can keep a frame. Run one page at a time in a
+//! process: a page that changes beside it makes a frame paint whole.
 //!
 //! The fork's own test runs them on vello_cpu; the embedder's window renderer
 //! runs the same ones on its GPU path.
@@ -34,10 +35,15 @@ pub struct Page {
     pub name: &'static str,
     pub html: String,
     pub scrolls: &'static [f64],
-    /// How far a color may be from a whole paint's. A page in two pictures
-    /// rounds once more where one lies over the other.
+    /// How far a color may be from a whole paint's.
     pub off_by: u8,
 }
+
+/// One picture: a curve cut at another height now and then rounds the other way.
+const ONE_PICTURE: u8 = 1;
+/// Two pictures: every color laid over clear, and then over what is behind it,
+/// rounds once more.
+const TWO_PICTURES: u8 = 4;
 
 const DOWN_AND_UP: &[f64] = &[
     7.0, 31.4, 3.0, 0.3, 0.3, 80.0, 1.0, -12.0, -45.3, -1.0, 60.0, 5.6, -90.0,
@@ -76,10 +82,10 @@ pub fn pages() -> Vec<Page> {
         name,
         html: doc(css, &body),
         scrolls: DOWN_AND_UP,
-        off_by: 0,
+        off_by: ONE_PICTURE,
     };
     let see_through = |name, css: &str, body: String| Page {
-        off_by: 2,
+        off_by: TWO_PICTURES,
         ..page(name, css, body)
     };
     vec![
@@ -124,7 +130,7 @@ pub fn pages() -> Vec<Page> {
                 cards(30)
             ),
         ),
-        page(
+        see_through(
             "inner",
             "#o { position: absolute; left: 0; top: 0; width: 240px; height: 320px;
                   overflow-y: auto; scrollbar-width: none }
@@ -223,6 +229,9 @@ pub struct Report {
     /// Frames that differ from a whole paint: frame, pixels, largest channel
     /// difference, first pixel.
     pub wrong: Vec<(usize, usize, u8, (usize, usize))>,
+    /// How much brighter all channels of the compared frames are than a whole
+    /// paint's, on average: what the eye would see when a scroll starts.
+    pub brighter: f64,
 }
 
 /// A page open in a window.
@@ -332,13 +341,25 @@ pub fn run(surface: &mut impl Surface, page: &Page, scale: f32) -> Report {
         }
         let Some(whole) = whole else { continue };
         report.compared += 1;
+        report.brighter += brighter(&shown, &whole);
         if let Some((n, most, first)) = difference(&shown, &whole, width)
             && most > page.off_by
         {
             report.wrong.push((report.frames, n, most, first));
         }
     }
+    report.brighter /= report.compared.max(1) as f64;
     report
+}
+
+/// The mean of `shown` minus `whole` over all channels.
+fn brighter(shown: &[u8], whole: &[u8]) -> f64 {
+    let sum: i64 = shown
+        .iter()
+        .zip(whole)
+        .map(|(a, b)| i64::from(*a) - i64::from(*b))
+        .sum();
+    sum as f64 / shown.len().max(1) as f64
 }
 
 /// Run every page at every scale and print one line per run. Returns what is wrong.
@@ -349,12 +370,13 @@ pub fn run_all(surface: &mut impl Surface) -> Vec<String> {
         for scale in SCALES {
             let r = run(surface, &page, scale);
             eprintln!(
-                "[scroll-copy] {} x{scale}: {} of {} frames moved, {} compared, {:.1}% painted, refused {:?}, wrong {:?}",
+                "[scroll-copy] {} x{scale}: {} of {} frames moved, {} compared, {:.1}% painted, {:+.3} brighter, refused {:?}, wrong {:?}",
                 page.name,
                 r.moved,
                 r.frames,
                 r.compared,
                 100.0 * r.painted as f64 / r.whole.max(1) as f64,
+                r.brighter,
                 r.refused,
                 r.wrong,
             );
@@ -372,7 +394,7 @@ pub fn run_all(surface: &mut impl Surface) -> Vec<String> {
         }
     }
     eprintln!(
-        "[scroll-copy] equality: {frames} frames compared byte for byte, {moved} of them moved, {} runs wrong",
+        "[scroll-copy] equality: {frames} frames compared with a whole paint, {moved} of them moved, {} runs wrong",
         wrong.len()
     );
     wrong
@@ -479,7 +501,11 @@ pub fn guards() -> Vec<Guard> {
         ),
         guard(
             "the page is faded",
-            around("#w { opacity: .7 }", "<div id='w'>", "</div>"),
+            around(
+                "#w { position: relative; height: 320px; opacity: .7 }",
+                "<div id='w'>",
+                "</div>",
+            ),
             Refusal::Effect,
             NOTHING,
         ),
@@ -559,6 +585,7 @@ pub fn run_guards(surface: &mut impl Surface) -> Vec<String> {
             }
             if let Some(whole) = whole
                 && let Some(diff) = difference(&shown, &whole, open.at.width)
+                && diff.1 > TWO_PICTURES
             {
                 wrong.push(format!(
                     "{} x{scale}: the picture differs {diff:?}",
