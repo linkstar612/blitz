@@ -296,7 +296,43 @@ impl BaseDocument {
                 y: current.y + by.y,
             },
         };
-        let end = Point {
+        // polyvox R-PMQ.34: a user's scroll stops on whole device pixels. What
+        // is left over goes with the next one, so a slow finger still moves.
+        let user = request.source == ScrollSource::User;
+        let carry = match (request.amount, self.scroll_carry) {
+            (ScrollAmount::By(_), Some((to, carry))) if user && to == target => {
+                self.scroll_carry = None;
+                carry
+            }
+            _ => Point::ZERO,
+        };
+        let unclamped = Point {
+            x: unclamped.x + carry.x,
+            y: unclamped.y + carry.y,
+        };
+        let mut end = Point {
+            x: unclamped.x.clamp(0.0, max.x),
+            y: unclamped.y.clamp(0.0, max.y),
+        };
+        if user {
+            // Both ends stay reachable, whatever fraction the far one has.
+            let exact = end;
+            let snapped = self.snap_to_device_pixels(end);
+            if exact.x < max.x {
+                end.x = snapped.x.min(max.x);
+            }
+            if exact.y < max.y {
+                end.y = snapped.y.min(max.y);
+            }
+            let left = Point {
+                x: exact.x - end.x,
+                y: exact.y - end.y,
+            };
+            if left != Point::ZERO {
+                self.scroll_carry = Some((target, left));
+            }
+        }
+        let clamped = Point {
             x: unclamped.x.clamp(0.0, max.x),
             y: unclamped.y.clamp(0.0, max.y),
         };
@@ -311,8 +347,8 @@ impl BaseDocument {
         // Transfer the delta the target could not consume to the next scroller in the chain.
         if request.overflow == ScrollOverflow::Chain {
             let remainder = Point {
-                x: unclamped.x - end.x,
-                y: unclamped.y - end.y,
+                x: unclamped.x - clamped.x,
+                y: unclamped.y - clamped.y,
             };
             if remainder != Point::ZERO {
                 if let Some(next) = self.next_scroller_in_chain(target) {
@@ -340,7 +376,12 @@ impl BaseDocument {
     ) -> Option<bool> {
         let node = self.nodes.get_mut(node_id)?;
 
-        if let Some(mut sub_doc) = node.subdoc_mut().map(|doc| doc.inner_mut()) {
+        // Asked for by shared reference first: a mutable one counts as a
+        // content write (polyvox R-PMQ.34).
+        let has_sub_doc = node
+            .element_data()
+            .is_some_and(|el| el.sub_doc_data().is_some());
+        if has_sub_doc && let Some(mut sub_doc) = node.subdoc_mut().map(|doc| doc.inner_mut()) {
             let target = sub_doc
                 .get_hover_node_id()
                 .map_or(ScrollTarget::Viewport, ScrollTarget::Node);
@@ -468,6 +509,7 @@ impl BaseDocument {
 
                 let layout = *node.final_layout();
                 self.nodes.bump_geometry_generation();
+                self.note_scrolled(node_id, initial);
                 let event = BlitzScrollEvent {
                     scroll_top: offset.y,
                     scroll_left: offset.x,
@@ -914,6 +956,11 @@ impl BaseDocument {
                 let target = Point {
                     x: scroll_to.start.x + (scroll_to.end.x - scroll_to.start.x) * eased,
                     y: scroll_to.start.y + (scroll_to.end.y - scroll_to.start.y) * eased,
+                };
+                let target = if progress < 1.0 {
+                    self.snap_to_device_pixels(target)
+                } else {
+                    target
                 };
                 // TODO: dispatch `scroll` events for programmatic scrolls.
                 self.write_scroll_offset(scroll_to.target, target, &mut |_| {});
