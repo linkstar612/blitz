@@ -1,0 +1,30 @@
+# A throwaway branch's check of one engine change (polyvox R-POJ.7). Public repository, standard runner: free.
+name: polyvox check
+on:
+  push:
+    branches: ["polyvox/ci-see-through"]
+concurrency:
+  group: polyvox-check
+  cancel-in-progress: true
+env:
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+jobs:
+  scroll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: does it compile
+        run: cargo test -p blitz-traits -p blitz-paint --lib --no-fail-fast
+      - name: scroll pictures
+        run: cargo test -p blitz-tests --no-fail-fast -- scroll --nocapture
+      - name: every picture
+        if: always()
+        run: cargo test -p blitz-tests --no-fail-fast
