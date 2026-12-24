@@ -34,6 +34,9 @@ pub struct Page {
     pub name: &'static str,
     pub html: String,
     pub scrolls: &'static [f64],
+    /// How far a color may be from a whole paint's. A page in two pictures
+    /// rounds once more where one lies over the other.
+    pub off_by: u8,
 }
 
 const DOWN_AND_UP: &[f64] = &[
@@ -73,6 +76,11 @@ pub fn pages() -> Vec<Page> {
         name,
         html: doc(css, &body),
         scrolls: DOWN_AND_UP,
+        off_by: 0,
+    };
+    let see_through = |name, css: &str, body: String| Page {
+        off_by: 2,
+        ..page(name, css, body)
     };
     vec![
         page("cards", "", format!("<div id='s'>{}</div>", cards(40))),
@@ -161,6 +169,42 @@ pub fn pages() -> Vec<Page> {
                   border-radius: 17px; border: 2px dashed #7aa2f7; opacity: .8 }
              #s { z-index: 0 }",
             format!("<div id='s'>{}</div>", "<div class='r'></div><div class='card'>Row</div>".repeat(24)),
+        ),
+        see_through(
+            "a gradient behind it",
+            "#s { background: linear-gradient(#101418, #394250) }",
+            format!("<div id='s'>{}</div>", cards(40)),
+        ),
+        see_through(
+            "a picture behind it",
+            "#p { position: absolute; top: 90px; left: 30px; width: 90px; height: 90px; background: #7aa2f7 }",
+            format!("<div id='p'></div><div id='s'>{}</div>", cards(40)),
+        ),
+        see_through(
+            "a sky behind glass",
+            "#sky { position: absolute; left: 0; top: 0; width: 240px; height: 320px; background:
+                    radial-gradient(circle 27px at 91% 16%, rgba(255,255,255,.1) 0%, rgba(255,255,255,.75) 93%, rgba(255,255,255,0) 100%),
+                    radial-gradient(ellipse 88% 34% at 18% 111%, #8ad957 0%, #4aa52a 76%, rgba(74,165,42,0) 77%),
+                    linear-gradient(180deg, #2a86de 0%, #c4e6fc 58%, #ffffff 100%) }
+             .card { background: rgba(255,255,255,.55); border-color: rgba(120,180,230,.6); color: #12304a;
+                     box-shadow: 0 2px 6px rgba(20,60,110,.25) }
+             #h { position: absolute; left: 0; top: 0; width: 240px; height: 41px; background: rgba(255,255,255,.6) }
+             #s { scrollbar-width: auto }",
+            format!("<div id='sky'></div><div id='s'>{}</div><div id='h'>Title</div>", cards(40)),
+        ),
+        see_through(
+            "a glass panel on a sky",
+            "#sky { position: absolute; left: 0; top: 0; width: 240px; height: 320px;
+                    background: linear-gradient(170deg, #2a86de, #86c9f6 40%, #63bd36) }
+             #w { position: absolute; left: 9px; top: 11px; width: 222px; height: 287px; padding: 13px 7px;
+                  background: rgba(255,255,255,.4); border: 1px solid rgba(255,255,255,.8); border-radius: 14px }
+             #s { position: static; width: auto; height: 240px; color: #12304a }
+             #k { position: absolute; right: 21px; bottom: 25px; width: 44px; height: 44px; border-radius: 22px;
+                  background: rgba(42,134,222,.8); z-index: 3 }",
+            format!(
+                "<div id='sky'></div><div id='w'><b>Panel</b><div id='s'>{}</div>After</div><div id='k'></div>",
+                "<p>A line on glass, gjpqy.</p><div class='card'>A card</div>".repeat(24)
+            ),
         ),
     ]
 }
@@ -288,7 +332,9 @@ pub fn run(surface: &mut impl Surface, page: &Page, scale: f32) -> Report {
         }
         let Some(whole) = whole else { continue };
         report.compared += 1;
-        if let Some((n, most, first)) = difference(&shown, &whole, width) {
+        if let Some((n, most, first)) = difference(&shown, &whole, width)
+            && most > page.off_by
+        {
             report.wrong.push((report.frames, n, most, first));
         }
     }
@@ -454,17 +500,10 @@ pub fn guards() -> Vec<Guard> {
             NOTHING,
         ),
         guard(
-            "a gradient lies behind it",
-            list("#s { background: linear-gradient(#101418, #394250) }"),
-            Refusal::Backdrop,
-            NOTHING,
-        ),
-        guard(
-            "a picture lies behind it",
-            around(
-                "#p { position: absolute; top: 90px; left: 30px; width: 90px; height: 90px; background: #7aa2f7 }",
-                "<div id='p'></div>",
-                "",
+            "a row is painted behind the page",
+            doc(
+                ".under { position: relative; z-index: -1; height: 30px; background: #7aa2f7 }",
+                &format!("<div id='s'><div class='under'></div>{}</div>", cards(40)),
             ),
             Refusal::Backdrop,
             NOTHING,

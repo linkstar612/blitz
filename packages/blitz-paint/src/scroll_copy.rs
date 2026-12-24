@@ -6,7 +6,13 @@
 //! the scroller. Every other frame is painted whole, as [`crate::paint_scene`]
 //! does. Both go through the same walk, so a pixel painted in a strip is the
 //! pixel a whole paint gives.
+//!
+//! What shows through the content does not move with it. A scroller over more
+//! than one color is painted as two pictures while it scrolls ([`Side`]): what
+//! lies behind its content once, and the rest on clear, moved as above. The
+//! renderer lays one over the other (polyvox R-POJ.7).
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyrender::PaintScene;
@@ -17,7 +23,7 @@ use kurbo::{Affine, Point, Rect, Shape, Vec2};
 use peniko::Fill;
 use smallvec::SmallVec;
 
-use crate::render::{BlitzDomPainter, on_whole_pixel};
+use crate::render::{BlitzDomPainter, Side, Slice, on_whole_pixel};
 use crate::settled::{Settled, settle};
 use crate::{CustomWidgetSceneMap, paint_custom_widgets};
 
@@ -28,6 +34,11 @@ const KEEP_FOR: Duration = Duration::from_secs(2);
 pub trait KeptFrame {
     /// The frame being painted, `None` when this target cannot be kept.
     fn frame(&self) -> Option<Frame>;
+    /// What is painted from here on is a second picture, over what was painted
+    /// so far. `false`: there is one picture, and both end up in it.
+    fn split(&mut self) -> bool {
+        false
+    }
     /// Keep this frame once it is painted.
     fn keep(&mut self);
     /// Start this frame from the kept one. `false`: nothing moved, paint whole.
@@ -40,6 +51,10 @@ pub struct HookedFrame;
 impl KeptFrame for HookedFrame {
     fn frame(&self) -> Option<Frame> {
         seam::hooks().and_then(|h| (h.frame)())
+    }
+
+    fn split(&mut self) -> bool {
+        seam::hooks().is_some_and(|h| (h.split)())
     }
 
     fn keep(&mut self) {
@@ -69,6 +84,8 @@ struct Painted {
     placement: Placement,
     state: PaintState,
     widgets: Vec<(NodeId, Option<u64>)>,
+    /// The scroller whose content is a picture of its own, over the rest.
+    split: Option<NodeId>,
 }
 
 /// One window's scroll copies. Keep it as long as the window.
@@ -104,12 +121,18 @@ struct Port {
     /// Content of the scroller that is painted outside of it: right for this
     /// offset only.
     hoists: bool,
+    /// More than one color shows behind the content: its picture is apart.
+    see_through: bool,
+    /// What the scroller is painted inside of, and the scroller.
+    path: Arc<[NodeId]>,
 }
 
 struct Plan {
     dest: PxRect,
     dy: i32,
     damage: Vec<PxRect>,
+    /// The content's own picture moves; the scroller's path.
+    apart: Option<Arc<[NodeId]>>,
 }
 
 fn outward(r: Rect) -> PxRect {
@@ -225,11 +248,12 @@ impl ScrollCopy {
                 (by != Vec2::ZERO).then_some((*id, by))
             })
             .collect();
-        let now = Painted {
+        let mut now = Painted {
             frame: frame.id,
             placement,
             state,
             widgets,
+            split: None,
         };
         let plan = (!moved.is_empty()).then(|| self.plan(&painter, frame, &now, &moved));
         if plan.is_some() {
@@ -245,6 +269,8 @@ impl ScrollCopy {
                     damage: &plan.damage,
                 }) =>
             {
+                now.split = plan.apart.as_ref().and(moved.first()).map(|(id, _)| *id);
+                painter.paint_only(Side::Front, plan.apart.as_ref());
                 for rect in &plan.damage {
                     painter.paint_rect(
                         &mut scene,
@@ -263,7 +289,19 @@ impl ScrollCopy {
                 })
             }
             plan => {
-                painter.paint_scene(&mut scene);
+                match self.apart(&painter, &now) {
+                    Some((target, path)) => {
+                        painter.paint_only(Side::Behind, Some(&path));
+                        painter.paint_scene(&mut scene);
+                        now.split = kept.split().then_some(target);
+                        // What stands still needs no painting again.
+                        scene.unsettled.clear();
+                        painter.fixed_layers.borrow_mut().clear();
+                        painter.paint_only(Side::Front, Some(&path));
+                        painter.paint_scene(&mut scene);
+                    }
+                    None => painter.paint_scene(&mut scene),
+                }
                 self.unsettled = repaint(&scene, &painter)
                     .iter()
                     .map(|r| outward(*r))
@@ -283,6 +321,19 @@ impl ScrollCopy {
             seam::note(verdict);
         }
         verdict
+    }
+
+    /// The scroller whose content this whole frame keeps as a picture of its
+    /// own, because the next frames likely move it.
+    fn apart(
+        &mut self,
+        painter: &BlitzDomPainter<'_, '_>,
+        now: &Painted,
+    ) -> Option<(NodeId, Arc<[NodeId]>)> {
+        self.last_scroll.filter(|t| t.elapsed() < KEEP_FOR)?;
+        let target = self.port.as_ref()?.target;
+        let port = self.port(painter, now, target).ok()?;
+        port.see_through.then(|| (target, port.path))
     }
 
     fn plan(
@@ -313,6 +364,7 @@ impl ScrollCopy {
             .last
             .as_ref()
             .filter(|last| frame.held == Some(last.frame))
+            .filter(|last| last.split == port.see_through.then_some(target))
             .ok_or(Refusal::NoFrame)?;
         same_but_scrolled(last, now, target)?;
 
@@ -394,7 +446,12 @@ impl ScrollCopy {
         // The damage walk writes the ones it paints down again.
         again_unsettled.clear();
         self.unsettled = again_unsettled;
-        Ok(Plan { dest, dy, damage })
+        Ok(Plan {
+            dest,
+            dy,
+            damage,
+            apart: port.see_through.then_some(port.path),
+        })
     }
 
     fn port(
@@ -648,25 +705,27 @@ impl<'p, 'dom, 'a> Survey<'p, 'dom, 'a> {
             }
         }
         let shown = outward(content);
+        let mut see_through = false;
         for (id, at, ink) in &self.behind {
             let node = &self.painter.dom.tree()[*id];
             if outward(*ink).intersect(&shown).is_empty() || self.painter.is_bare(node) {
                 continue;
             }
             if !(self.painter.is_plain(node) && holds(&self.painter.padding_box_path(node), *at)) {
-                return Err(Refusal::Backdrop);
+                see_through = true;
+                break;
             }
         }
         // The scroller's own background lies under its content too.
         let node = &self.painter.dom.tree()[self.target];
-        if !self.painter.is_plain_backdrop(node) {
-            return Err(Refusal::Backdrop);
-        }
+        see_through |= !self.painter.is_plain_backdrop(node);
         Ok(Port {
             content,
             transform,
             over: Vec::new(),
             hoists: false,
+            see_through,
+            path: self.path.iter().map(|(id, _)| *id).collect(),
         })
     }
 }
@@ -691,6 +750,15 @@ pub(crate) fn paint_whole(
 }
 
 impl BlitzDomPainter<'_, '_> {
+    /// From here on paint one side of the page cut at the scroller `path` ends
+    /// with, or all of it.
+    fn paint_only(&self, side: Side, path: Option<&Arc<[NodeId]>>) {
+        *self.slice.borrow_mut() = path.map(|path| Slice {
+            side,
+            path: path.clone(),
+        });
+    }
+
     /// Paint the part of the page inside `rect`, whole device pixels of the
     /// surface that hold nothing yet.
     fn paint_rect(&self, scene: &mut impl PaintScene, rect: Rect) {

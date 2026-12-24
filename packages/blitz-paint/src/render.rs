@@ -113,6 +113,38 @@ pub(crate) struct Placed<'dom> {
     pub(crate) child_clip: Rect,
 }
 
+/// One side of the page, cut at a scroller (polyvox R-POJ.7). The two sides,
+/// one painted after the other, are the whole page.
+#[derive(Clone, Debug)]
+pub(crate) struct Slice {
+    pub(crate) side: Side,
+    /// The scroller and all it is painted inside of, the root element first.
+    pub(crate) path: Arc<[NodeId]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// All that is painted before the scroller's content, its own box included.
+    Behind,
+    /// The scroller's content and all that is painted after it.
+    Front,
+}
+
+/// What of an element is on the side being painted.
+#[derive(Clone, Copy)]
+struct Part {
+    /// Its outline, shadows, background and borders.
+    own_box: bool,
+    /// Whether anything inside its box is.
+    inside: bool,
+    /// Its text, image, input or widget, painted before its children.
+    own_content: bool,
+    /// Its scrollbars, painted after its children.
+    bars: bool,
+    /// The child that holds the scroller: the children up to it, or from it on.
+    toward: Option<(Side, NodeId)>,
+}
+
 /// `v`, or the whole number it is a rounding error away from.
 pub(crate) fn on_whole_pixel(v: f64) -> f64 {
     let whole = v.round();
@@ -149,6 +181,8 @@ pub struct BlitzDomPainter<'dom, 'a> {
     /// Where backgrounds were painted that do not scroll with their element
     /// (polyvox R-PMQ.34).
     pub(crate) fixed_layers: RefCell<Vec<Rect>>,
+    /// The part of the page this walk paints, all of it when `None`.
+    pub(crate) slice: RefCell<Option<Slice>>,
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
@@ -190,6 +224,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
             fixed_layers: RefCell::default(),
+            slice: RefCell::default(),
             custom_widget_scenes,
         }
     }
@@ -268,7 +303,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             }
         };
 
-        if let Some(bg_color) = background_color {
+        let side = self.slice.borrow().as_ref().map(|slice| slice.side);
+        if let Some(bg_color) = background_color.filter(|_| side != Some(Side::Front)) {
             let bg_color = bg_color.as_srgb_color();
             let rect = Rect::from_origin_size(
                 (self.initial_x, self.initial_y),
@@ -286,6 +322,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             self.root_transform(),
             clip.intersect(self.viewport_rect()),
         );
+
+        // Everything after this is painted over the page.
+        if side == Some(Side::Behind) {
+            return;
+        }
 
         // Render debug overlay
         if self.dom.devtools().highlight_hover {
@@ -416,6 +457,40 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             clips,
             child_clip,
         })
+    }
+
+    /// What of the element `id` the walk paints.
+    fn part(&self, id: NodeId) -> Part {
+        let whole = Part {
+            own_box: true,
+            inside: true,
+            own_content: true,
+            bars: true,
+            toward: None,
+        };
+        let slice = self.slice.borrow();
+        let Some(slice) = slice.as_ref() else {
+            return whole;
+        };
+        let Some(at) = slice.path.iter().position(|on_path| *on_path == id) else {
+            return whole;
+        };
+        let behind = slice.side == Side::Behind;
+        match slice.path.get(at + 1) {
+            Some(next) => Part {
+                own_box: behind,
+                own_content: behind,
+                bars: !behind,
+                toward: Some((slice.side, *next)),
+                ..whole
+            },
+            // The scroller itself.
+            None => Part {
+                own_box: behind,
+                inside: !behind,
+                ..whole
+            },
+        }
     }
 
     /// Whether `node` clips its content to its own box.
@@ -585,8 +660,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             None,
         );
 
-        cx.draw_outline(scene);
-        cx.draw_outset_box_shadow(scene);
+        let part = self.part(node_id);
+        if part.own_box {
+            cx.draw_outline(scene);
+            cx.draw_outset_box_shadow(scene);
+        }
 
         // clip-path clip ayer
         self.layer_manager.maybe_with_layer(
@@ -638,12 +716,17 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     filter,
                     backdrop_filter,
                     |scene| {
-                        cx.draw_background(scene);
-                        cx.draw_inset_box_shadow(scene);
-                        cx.draw_table_row_backgrounds(scene);
-                        cx.draw_table_borders(scene);
-                        cx.draw_border(scene);
-                        cx.stroke_devtools(scene);
+                        if part.own_box {
+                            cx.draw_background(scene);
+                            cx.draw_inset_box_shadow(scene);
+                            cx.draw_table_row_backgrounds(scene);
+                            cx.draw_table_borders(scene);
+                            cx.draw_border(scene);
+                            cx.stroke_devtools(scene);
+                        }
+                        if !part.inside {
+                            return;
+                        }
 
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = if is_text_input {
@@ -673,24 +756,26 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 // a list never showed.
                                 cx.transform =
                                     cx.transform.pre_translate(self.scroll_translation(node));
-                                cx.draw_image(scene);
-                                #[cfg(feature = "svg")]
-                                cx.draw_svg(scene);
-                                #[cfg(feature = "custom-widget")]
-                                cx.draw_custom_widget(scene);
-                                cx.draw_sub_document(scene);
-                                cx.draw_input(scene);
-                                cx.draw_text_input_text(scene, content_position);
-                                cx.draw_inline_layout(scene, content_position);
-                                cx.draw_marker(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect);
+                                if part.own_content {
+                                    cx.draw_image(scene);
+                                    #[cfg(feature = "svg")]
+                                    cx.draw_svg(scene);
+                                    #[cfg(feature = "custom-widget")]
+                                    cx.draw_custom_widget(scene);
+                                    cx.draw_sub_document(scene);
+                                    cx.draw_input(scene);
+                                    cx.draw_text_input_text(scene, content_position);
+                                    cx.draw_inline_layout(scene, content_position);
+                                    cx.draw_marker(scene, content_position);
+                                }
+                                cx.draw_children(scene, cx.transform, child_clip_rect, part.toward);
                             },
                         );
 
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
                         #[cfg(feature = "scrollbars")]
-                        {
+                        if part.bars {
                             cx.transform = unscrolled_transform;
                             cx.draw_scrollbars(scene);
                         }
@@ -1013,8 +1098,7 @@ impl ElementCx<'_, '_> {
                 let m = line.metrics();
                 let (over, under) = (m.content_block_min_coord, m.content_block_max_coord);
                 let lean = (under - over).max(m.line_height);
-                !upright
-                    || ((under + lean) as f64 >= top && (over - lean) as f64 <= bottom)
+                !upright || ((under + lean) as f64 >= top && (over - lean) as f64 <= bottom)
             });
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
@@ -1162,16 +1246,30 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// `toward`: only the children up to this one, or from it on.
     fn draw_children(
         &self,
         scene: &mut impl PaintScene,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        toward: Option<(Side, NodeId)>,
     ) {
-        for (child_id, transform, _) in self
+        let children = self
             .context
-            .painted_children(self.node, parent_style_transform)
-        {
+            .painted_children(self.node, parent_style_transform);
+        let shown = match toward {
+            None => &children[..],
+            Some((side, next)) => {
+                let at = children.iter().position(|(id, ..)| *id == next);
+                match (side, at) {
+                    (Side::Behind, Some(at)) => &children[..=at],
+                    (Side::Behind, None) => &children[..],
+                    (Side::Front, Some(at)) => &children[at..],
+                    (Side::Front, None) => &[],
+                }
+            }
+        };
+        for &(child_id, transform, _) in shown {
             self.render_node(scene, child_id, transform, clip_rect);
         }
     }
