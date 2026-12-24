@@ -145,6 +145,15 @@ fn outward(r: Rect) -> PxRect {
     }
 }
 
+/// The rows `content` covers from edge to edge.
+fn whole_rows(content: Rect) -> PxRect {
+    PxRect {
+        y0: on_whole_pixel(content.y0).ceil() as u32,
+        y1: on_whole_pixel(content.y1).floor() as u32,
+        ..outward(content)
+    }
+}
+
 /// `r` with its rows moved by `dy`, cut at the top of the surface.
 fn shifted(r: PxRect, dy: i32) -> PxRect {
     let row = |v: u32| (i64::from(v) + i64::from(dy)).clamp(0, i64::from(u32::MAX)) as u32;
@@ -378,11 +387,7 @@ impl ScrollCopy {
         // Whole rows of content can move. A row the clip cuts through is part
         // backdrop, so it is painted again.
         let shown = outward(port.content);
-        let whole = PxRect {
-            y0: on_whole_pixel(port.content.y0).ceil() as u32,
-            y1: on_whole_pixel(port.content.y1).floor() as u32,
-            ..shown
-        };
+        let whole = whole_rows(port.content);
         let rows = whole.y1.saturating_sub(whole.y0);
         let step = dy.unsigned_abs();
         if step * 2 >= rows {
@@ -704,11 +709,14 @@ impl<'p, 'dom, 'a> Survey<'p, 'dom, 'a> {
                 return Err(Refusal::Effect);
             }
         }
-        let shown = outward(content);
+        // A row the content only partly covers is painted again, never moved,
+        // and `own_ink` holds a pixel more than the box paints.
+        let moves = whole_rows(content);
         let mut see_through = false;
         for (id, at, ink) in &self.behind {
             let node = &self.painter.dom.tree()[*id];
-            if outward(*ink).intersect(&shown).is_empty() || self.painter.is_bare(node) {
+            let ink = outward(ink.inflate(-1.0, -1.0));
+            if ink.intersect(&moves).is_empty() || self.painter.is_bare(node) {
                 continue;
             }
             if !(self.painter.is_plain(node) && holds(&self.painter.padding_box_path(node), *at)) {
