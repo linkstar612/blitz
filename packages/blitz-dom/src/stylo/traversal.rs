@@ -220,6 +220,7 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
     ) {
         if let Some(el) = node.as_element() {
             blitz_traits::frame_trace::count(blitz_traits::frame_trace::Count::Restyled, 1);
+            crate::paint_changes::note_restyle();
             // let mut data = el.mutate_data().unwrap();
             let mut data = unsafe { el.ensure_data() };
             let was_displayed =

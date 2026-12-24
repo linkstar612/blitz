@@ -353,6 +353,13 @@ impl Node {
     }
 
     #[inline]
+    /// [`LayoutData::ink_overflow`](super::LayoutData::ink_overflow).
+    #[track_caller]
+    pub fn ink_overflow(&self) -> &KurboRect {
+        &self.layout_data().ink_overflow
+    }
+
+    #[track_caller]
     pub fn scrollable_overflow_mut(&mut self) -> &mut KurboRect {
         &mut self.layout_data_mut().scrollable_overflow
     }
@@ -968,6 +975,13 @@ impl NodeData {
     }
 
     pub fn downcast_element_mut(&mut self) -> Option<&mut ElementData> {
+        crate::paint_changes::note_content_write();
+        self.downcast_element_painting()
+    }
+
+    /// [`Self::downcast_element_mut`] for the painter, whose own bookkeeping
+    /// (a widget's texture ids) changes nothing it draws (polyvox R-PMQ.34).
+    pub fn downcast_element_painting(&mut self) -> Option<&mut ElementData> {
         match self {
             Self::Element(data) => Some(data),
             Self::AnonymousBlock(data) => Some(data),
@@ -1171,6 +1185,7 @@ impl Node {
     }
 
     pub fn element_data_mut(&mut self) -> Option<&mut ElementData> {
+        crate::paint_changes::note_content_write();
         match self.data {
             NodeData::Element(ref mut data) => Some(data),
             NodeData::AnonymousBlock(ref mut data) => Some(data),
@@ -1186,6 +1201,7 @@ impl Node {
     }
 
     pub fn text_data_mut(&mut self) -> Option<&mut TextNodeData> {
+        crate::paint_changes::note_content_write();
         match self.data {
             NodeData::Text(ref mut data) => Some(data),
             _ => None,

@@ -9,13 +9,15 @@ use crate::dnd::IncomingDrag;
 use crate::event::{BlitzShellEvent, BlitzShellProxy, create_waker};
 use anyrender::WindowRenderer;
 use blitz_dom::Document;
-use blitz_paint::paint_scene;
+use blitz_paint::{HookedFrame, Placement, ScrollCopy, paint_scene};
 use blitz_traits::events::{
     BlitzPointerEvent, BlitzPointerId, BlitzWheelDelta, BlitzWheelEvent, BlitzWheelPhase,
     BlitzWheelSource, MouseEventButton, MouseEventButtons, PointerCoords, PointerDetails, UiEvent,
     UiEventData,
 };
 use blitz_traits::frame_trace::{self, Phase};
+use blitz_traits::input_clock;
+use blitz_traits::owed_frame;
 use blitz_traits::shell::Viewport;
 use blitz_traits::time::Timestamp;
 use dpi::{LogicalPosition, PhysicalInsets, PhysicalPosition, PhysicalSize};
@@ -289,6 +291,9 @@ pub struct View<Rend: WindowRenderer> {
     /// for this window since its last frame, and its frame number.
     trace_sample: frame_trace::FrameSample,
     trace_frame: u64,
+    /// polyvox R-PMQ.34: paints this window's frames, moving the last one when
+    /// the page only scrolled.
+    scroll_copy: ScrollCopy,
     /// polyvox-vrc R-OMQ.1: an animation frame waiting for the display's next
     /// refresh ([`next_animation_frame`]); the event loop asks for it in
     /// `about_to_wait` once due. Any frame that paints first clears it.
@@ -448,6 +453,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             last_frame_settled: false,
             trace_sample: frame_trace::FrameSample::default(),
             trace_frame: 0,
+            scroll_copy: ScrollCopy::default(),
             anim_frame_due: None,
             anim_frame_fired: None,
             frame_period: None,
@@ -852,19 +858,19 @@ impl<Rend: WindowRenderer> View<Rend> {
                 self.renderer
                     .set_size(width + sa.left + sa.right, height + sa.top + sa.bottom);
             }
+            let scroll_copy = &mut self.scroll_copy;
             self.renderer.render(|scene| {
                 // polyvox R-OZL.6: the paint walk's time. Custom widgets and
                 // the renderer's rasterization take theirs back out of it.
                 let trace = frame_trace::start();
-                paint_scene(
-                    scene,
-                    &mut inner,
+                let placement = Placement {
                     scale,
                     width,
                     height,
-                    insets.left,
-                    insets.top,
-                );
+                    x_offset: insets.left,
+                    y_offset: insets.top,
+                };
+                scroll_copy.paint(scene, &mut inner, placement, &mut HookedFrame);
                 frame_trace::end(Phase::Paint, trace);
             });
             if painted {
@@ -902,7 +908,14 @@ impl<Rend: WindowRenderer> View<Rend> {
             self.reveal_after_frame();
         }
 
-        self.last_frame_settled = painted && !is_animating && !self.surface_size_dirty;
+        // polyvox R-POJ.6: the renderer gave this frame up, so what changed is
+        // on the screen only once another one is drawn.
+        let owed = owed_frame::take();
+        if painted && owed {
+            self.request_redraw();
+        }
+
+        self.last_frame_settled = painted && !owed && !is_animating && !self.surface_size_dirty;
         if !is_blocked && is_visible && is_animating {
             match fade_due {
                 Some(due) => {
@@ -1172,8 +1185,10 @@ impl<Rend: WindowRenderer> View<Rend> {
             .process_window_event(&*self.window, &event);
 
         // winit doesn't report when an event happened, so stamp it with the time it
-        // was received.
-        let now = self.now();
+        // was received, less the age an embedder that knows it gave it (polyvox
+        // R-PMQ.11).
+        let received = self.now().since_origin();
+        let now = Timestamp::from_duration(received.saturating_sub(input_clock::age()));
 
         match event {
             WindowEvent::Destroyed => {}

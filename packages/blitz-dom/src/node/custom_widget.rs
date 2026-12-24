@@ -134,6 +134,14 @@ pub trait Widget {
         false
     }
 
+    /// A number that changes whenever the next [`Self::paint`] would draw
+    /// something other than the last one did. `None` (the default): not known,
+    /// so a page that shows this widget is painted whole when it scrolls. A
+    /// widget that answers can be moved with the page (polyvox R-PMQ.34).
+    fn paint_revision(&self) -> Option<u64> {
+        None
+    }
+
     /// Handle input events (mouse, keyboard, etc)
     ///
     /// A drag over the widget is refused unless the widget sets the `dropEffect` of the

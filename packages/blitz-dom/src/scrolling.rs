@@ -113,17 +113,149 @@ pub(crate) struct ScrollRequest {
     pub(crate) timestamp: Timestamp,
 }
 
-/// State driving a fling: the scroll which continues, decelerating, after a touch pan
-/// is released with some velocity.
+/// A page that goes on after the finger left it, as far and as long as Android's own lists do
+/// (`OverScroller`): a slow lift stays about where it is, a fast flick goes far (polyvox
+/// R-PMQ.11). Its place follows from the time alone, so a slow frame costs no way.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FlingState {
     pub(crate) target: NodeId,
-    /// The time the fling was last advanced to: the release time of the pan which started
-    /// it, then the time of each frame which has integrated it.
-    pub(crate) last_seen_time: Timestamp,
-    /// Velocity in CSS pixels per millisecond.
-    pub(crate) x_velocity: f64,
-    pub(crate) y_velocity: f64,
+    /// When the finger's lift was handled: what was on screen then is where it starts.
+    pub(crate) start_time: Timestamp,
+    /// Milliseconds.
+    pub(crate) duration: f64,
+    /// The whole way in px, and how much of it is done.
+    pub(crate) way: Point<f64>,
+    pub(crate) done: Point<f64>,
+}
+
+/// Android's slowest and fastest fling, in px per ms (`ViewConfiguration`: 50 and 8000 dp/s).
+const FLING_SPEED: std::ops::RangeInclusive<f64> = 0.05..=8.0;
+
+impl FlingState {
+    /// `x` and `y` are the finger's speed when it left, in px per ms.
+    pub(crate) fn new(target: NodeId, start_time: Timestamp, x: f64, y: f64) -> Option<Self> {
+        let speed = x.abs().max(y.abs());
+        if !speed.is_finite() || speed < *FLING_SPEED.start() {
+            return None;
+        }
+        let (way, duration) = fling_way(speed.min(*FLING_SPEED.end()));
+        Some(Self {
+            target,
+            start_time,
+            duration,
+            way: Point {
+                x: way * x / speed,
+                y: way * y / speed,
+            },
+            done: Point { x: 0.0, y: 0.0 },
+        })
+    }
+
+    /// How far to go now, and whether that is the end of it.
+    fn step(&mut self, now: Timestamp) -> (Point<f64>, bool) {
+        let t = ((now - self.start_time).as_secs_f64() * 1000.0 / self.duration).min(1.0);
+        let share = fling_share(t);
+        let to = Point {
+            x: self.way.x * share,
+            y: self.way.y * share,
+        };
+        let step = Point {
+            x: to.x - self.done.x,
+            y: to.y - self.done.y,
+        };
+        self.done = to;
+        (step, t >= 1.0)
+    }
+}
+
+/// How far (px) and how long (ms) a list goes on from `speed` px per ms.
+fn fling_way(speed: f64) -> (f64, f64) {
+    // Friction, gravity in m/s2, inches in a meter, px in an inch, and Android's own tuning.
+    const DRAG: f64 = 0.015 * 9.806_65 * 39.37 * 160.0 * 0.84;
+    let rate = 0.78f64.ln() / 0.9f64.ln();
+    let l = (0.35 * speed * 1000.0 / DRAG).ln();
+    (
+        DRAG * (l * rate / (rate - 1.0)).exp(),
+        1000.0 * (l / (rate - 1.0)).exp(),
+    )
+}
+
+#[cfg(test)]
+mod fling_tests {
+    use super::*;
+
+    /// `ms` after the flick, which may be before it.
+    fn at(ms: f64) -> Timestamp {
+        Timestamp::from_duration(Duration::from_secs_f64((60_000.0 + ms) / 1000.0))
+    }
+
+    fn flick(speed: f64) -> Option<FlingState> {
+        FlingState::new(NodeId::default(), at(0.0), 0.0, speed)
+    }
+
+    /// px gone `ms` after a flick of `speed` px per ms.
+    fn gone(speed: f64, ms: f64) -> f64 {
+        flick(speed).unwrap().step(at(ms)).0.y
+    }
+
+    /// The numbers are Android's own at 1000 and 8000 dp a second.
+    #[test]
+    fn a_fling_goes_as_far_and_as_long_as_androids() {
+        for (speed, px, ms) in [(1.0, 194.3, 555.0), (8.0, 7_187.0, 2_566.0)] {
+            let (way, time) = fling_way(speed);
+            assert!((way / px - 1.0).abs() < 0.01, "{speed}: {way} px");
+            assert!((time / ms - 1.0).abs() < 0.01, "{speed}: {time} ms");
+        }
+        assert_eq!(flick(0.01), None);
+        let fastest = flick(90.0).unwrap();
+        assert!((fastest.way.y - fling_way(8.0).0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_fling_starts_at_the_fingers_speed_and_comes_to_rest() {
+        assert!(
+            (gone(2.0, 5.0) / 10.0 - 1.0).abs() < 0.03,
+            "{}",
+            gone(2.0, 5.0)
+        );
+        let (way, time) = fling_way(2.0);
+        assert!(way - gone(2.0, time - 16.0) < 1.0);
+        assert_eq!(gone(2.0, time * 2.0), way);
+        assert_eq!(gone(2.0, -5.0), 0.0, "a clock set back moves nothing");
+    }
+
+    /// 120 frames a second or 6: the page is at the same place at the same time.
+    #[test]
+    fn a_slow_frame_costs_no_way() {
+        let after = |frame: f64| {
+            let mut fling = flick(3.0).unwrap();
+            let steps = (800.0 / frame) as usize;
+            (1..=steps)
+                .map(|i| fling.step(at(i as f64 * frame)).0.y)
+                .sum::<f64>()
+        };
+        assert!((after(8.0) - after(160.0)).abs() < 1e-6);
+    }
+}
+
+/// The share of the way done after the share `t` of the time: a cubic that starts at the
+/// finger's speed and comes to rest.
+fn fling_share(t: f64) -> f64 {
+    if t <= 0.0 || t >= 1.0 {
+        return t.clamp(0.0, 1.0);
+    }
+    let cubic =
+        |a: f64, p1: f64, p2: f64| 3.0 * a * (1.0 - a) * ((1.0 - a) * p1 + a * p2) + a * a * a;
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..24 {
+        let a = (low + high) / 2.0;
+        if cubic(a, 0.175, 0.35) < t {
+            low = a;
+        } else {
+            high = a;
+        }
+    }
+    cubic((low + high) / 2.0, 0.5, 1.0)
 }
 
 /// State driving a smooth (animated) scroll towards a target offset. Used for
@@ -192,6 +324,7 @@ impl BaseDocument {
         if clamped != current {
             *self.nodes[node_id].scroll_offset_mut() = clamped;
             self.nodes.bump_geometry_generation();
+            self.paint_log.damaged_resolves += 1;
             self.queue_scroll_event(ScrollTarget::Node(node_id), self.frame_time());
         }
     }
@@ -202,6 +335,7 @@ impl BaseDocument {
         {
             layout.scroll_offset = Point::ZERO;
             self.nodes.bump_geometry_generation();
+            self.paint_log.damaged_resolves += 1;
         }
         if let ScrollAnimationState::ScrollTo(state) = &self.scroll_animation
             && state.target == ScrollTarget::Node(node_id)
@@ -280,10 +414,42 @@ impl BaseDocument {
                 y: current.y + by.y,
             },
         };
-        let end = Point {
+        // polyvox R-PMQ.34: a user's scroll stops on whole device pixels. What
+        // is left over goes with the next one, so a slow finger still moves.
+        let user = request.source == ScrollSource::User;
+        let carry = match (request.amount, self.scroll_carry) {
+            (ScrollAmount::By(_), Some((to, carry))) if user && to == target => {
+                self.scroll_carry = None;
+                carry
+            }
+            _ => Point::ZERO,
+        };
+        let unclamped = Point {
+            x: unclamped.x + carry.x,
+            y: unclamped.y + carry.y,
+        };
+        let clamped = Point {
             x: unclamped.x.clamp(min.x, max.x),
             y: unclamped.y.clamp(min.y, max.y),
         };
+        let mut end = clamped;
+        if user {
+            // Both ends stay reachable, whatever fraction they have.
+            let snapped = self.snap_to_device_pixels(clamped);
+            if min.x < clamped.x && clamped.x < max.x {
+                end.x = snapped.x.clamp(min.x, max.x);
+            }
+            if min.y < clamped.y && clamped.y < max.y {
+                end.y = snapped.y.clamp(min.y, max.y);
+            }
+            let left = Point {
+                x: clamped.x - end.x,
+                y: clamped.y - end.y,
+            };
+            if left != Point::ZERO {
+                self.scroll_carry = Some((target, left));
+            }
+        }
 
         if self.should_scroll_smoothly(target, request.behavior) {
             self.start_scroll_animation(target, end);
@@ -299,8 +465,16 @@ impl BaseDocument {
         if request.overflow == ScrollOverflow::Chain {
             let contains = self.contains_scroll(target);
             let remainder = Point {
-                x: if contains.x { 0.0 } else { unclamped.x - end.x },
-                y: if contains.y { 0.0 } else { unclamped.y - end.y },
+                x: if contains.x {
+                    0.0
+                } else {
+                    unclamped.x - clamped.x
+                },
+                y: if contains.y {
+                    0.0
+                } else {
+                    unclamped.y - clamped.y
+                },
             };
             if remainder != Point::ZERO {
                 if let Some(next) = self.next_scroller_in_chain(target) {
@@ -327,7 +501,12 @@ impl BaseDocument {
     ) -> Option<bool> {
         let node = self.nodes.get_mut(node_id)?;
 
-        if let Some(mut sub_doc) = node.subdoc_mut().map(|doc| doc.inner_mut()) {
+        // Asked for by shared reference first: a mutable one counts as a
+        // content write (polyvox R-PMQ.34).
+        let has_sub_doc = node
+            .element_data()
+            .is_some_and(|el| el.sub_doc_data().is_some());
+        if has_sub_doc && let Some(mut sub_doc) = node.subdoc_mut().map(|doc| doc.inner_mut()) {
             let target = sub_doc
                 .get_hover_node_id()
                 .map_or(ScrollTarget::Viewport, ScrollTarget::Node);
@@ -457,6 +636,7 @@ impl BaseDocument {
                 }
 
                 self.nodes.bump_geometry_generation();
+                self.note_scrolled(node_id, initial);
                 self.queue_scroll_event(ScrollTarget::Node(node_id), timestamp);
 
                 self.show_scrollbars(node_id);
@@ -918,24 +1098,13 @@ impl BaseDocument {
         let now = self.frame_time();
         match &mut self.scroll_animation {
             ScrollAnimationState::Fling(fling_state) => {
-                let time_diff_ms = (now - fling_state.last_seen_time).as_secs_f64() * 1000.0;
-                if time_diff_ms == 0.0 {
-                    return;
-                }
+                let target = fling_state.target;
+                let (step, over) = fling_state.step(now);
 
-                // 0.95 @ 60fps normalized to actual frame times
-                let deceleration = 0.95f64.powf(time_diff_ms / 16.66666);
-
-                fling_state.x_velocity *= deceleration;
-                fling_state.y_velocity *= deceleration;
-                fling_state.last_seen_time = now;
-                let fling_state = fling_state.clone();
-
-                let dx = fling_state.x_velocity * time_diff_ms;
-                let dy = fling_state.y_velocity * time_diff_ms;
-
-                self.scroll_chain_by(Some(fling_state.target), dx, dy, now);
-                if fling_state.x_velocity.abs() < 0.1 && fling_state.y_velocity.abs() < 0.1 {
+                let moved = self.scroll_chain_by(Some(target), step.x, step.y, now);
+                // At the end of a list nothing more moves, so nothing more is drawn.
+                let stuck = !moved && step.x.abs().max(step.y.abs()) >= 1.0;
+                if over || stuck {
                     self.scroll_animation = ScrollAnimationState::None;
                 }
             }
@@ -950,6 +1119,11 @@ impl BaseDocument {
                 let target = Point {
                     x: scroll_to.start.x + (scroll_to.end.x - scroll_to.start.x) * eased,
                     y: scroll_to.start.y + (scroll_to.end.y - scroll_to.start.y) * eased,
+                };
+                let target = if progress < 1.0 {
+                    self.snap_to_device_pixels(target)
+                } else {
+                    target
                 };
                 if self.write_scroll_offset(scroll_to.target, target, now) {
                     self.track_scroll(scroll_to.target);

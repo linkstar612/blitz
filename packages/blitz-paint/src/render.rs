@@ -4,6 +4,7 @@ mod box_shadow;
 mod clip_path;
 mod form_controls;
 mod mask;
+mod scroll_facts;
 
 use blitz_dom::CopyStyleGetters;
 use std::cell::RefCell;
@@ -113,6 +114,60 @@ impl<'a> PhysicalTracks<'a> {
     }
 }
 
+/// An element where the walk found it, see [`BlitzDomPainter::place`].
+pub(crate) struct Placed<'dom> {
+    pub(crate) node: &'dom Node,
+    /// From the element's border box to the surface.
+    pub(crate) transform: Affine,
+    /// The axes in which it clips its content to its own box.
+    pub(crate) clipped_axes: BlitzPoint<bool>,
+    /// The part of the surface its content can reach.
+    pub(crate) child_clip: Rect,
+}
+
+/// One side of the page, cut at a scroller (polyvox R-POJ.7). The two sides,
+/// one painted after the other, are the whole page.
+#[derive(Clone, Debug)]
+pub(crate) struct Slice {
+    pub(crate) side: Side,
+    /// The scroller and all it is painted inside of, the root element first.
+    pub(crate) path: Arc<[NodeId]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    /// All that is painted before the scroller's content, its own box included.
+    Behind,
+    /// The scroller's content and all that is painted after it.
+    Front,
+}
+
+/// What of an element is on the side being painted.
+#[derive(Clone, Copy)]
+struct Part {
+    /// Its outline, shadows, background and borders.
+    own_box: bool,
+    /// Whether anything inside its box is.
+    inside: bool,
+    /// Its text, image, input or widget, painted before its children.
+    own_content: bool,
+    /// Its scrollbars, painted after its children.
+    bars: bool,
+    /// The child that holds the scroller: the children up to it, or from it on.
+    toward: Option<(Side, NodeId)>,
+}
+
+/// `v`, or the whole number it is a rounding error away from.
+pub(crate) fn on_whole_pixel(v: f64) -> f64 {
+    let whole = v.round();
+    if (v - whole).abs() < 1e-6 { whole } else { v }
+}
+
+fn is_text_input(node: &Node) -> bool {
+    node.element_data()
+        .is_some_and(|el| el.text_input_data().is_some())
+}
+
 /// A short-lived struct which holds a bunch of parameters for rendering a scene so
 /// that we don't have to pass them down as parameters
 pub struct BlitzDomPainter<'dom, 'a> {
@@ -136,6 +191,11 @@ pub struct BlitzDomPainter<'dom, 'a> {
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
     /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
     pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,
+    /// Where backgrounds were painted that do not scroll with their element
+    /// (polyvox R-PMQ.34).
+    pub(crate) fixed_layers: RefCell<Vec<Rect>>,
+    /// The part of the page this walk paints, all of it when `None`.
+    pub(crate) slice: RefCell<Option<Slice>>,
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
@@ -194,6 +254,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
+            fixed_layers: RefCell::default(),
+            slice: RefCell::default(),
             custom_widget_scenes,
         }
     }
@@ -204,13 +266,36 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     /// This assumes styles are resolved and layout is complete.
     /// Make sure you do those before trying to render
     pub fn paint_scene(&self, scene: &mut impl PaintScene) {
+        self.paint_page(scene, self.viewport_rect());
+    }
+
+    /// Where the page sits on the surface.
+    pub(crate) fn viewport_rect(&self) -> Rect {
+        Rect::from_origin_size(
+            (self.initial_x, self.initial_y),
+            (self.width as f64, self.height as f64),
+        )
+    }
+
+    /// What the root element is painted with: the surface's offset, less the
+    /// viewport's scroll.
+    pub(crate) fn root_transform(&self) -> Affine {
+        let scroll = self.dom.as_ref().viewport_scroll();
+        Affine::translate(Vec2 {
+            x: self.initial_x - on_whole_pixel(scroll.x * self.scale),
+            y: self.initial_y - on_whole_pixel(scroll.y * self.scale),
+        })
+    }
+
+    /// Paint everything that reaches into `clip`, a rectangle of the surface.
+    /// The caller clips the scene when `clip` is not all of it.
+    pub(crate) fn paint_page(&self, scene: &mut impl PaintScene, clip: Rect) {
         if self.dom.has_pending_critical_resources() {
             return;
         }
 
         // Simply render the document (the root element (note that this is not the same as the root node)))
         // scene.reset();
-        let viewport_scroll = self.dom.as_ref().viewport_scroll();
 
         // A document without a root element (e.g. an empty iframe sub-document) has
         // nothing to paint.
@@ -232,7 +317,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     .resolve_to_absolute(&current_color)
             });
 
-        if let Some(bg_color) = background_color {
+        let side = self.slice.borrow().as_ref().map(|slice| slice.side);
+        if let Some(bg_color) = background_color.filter(|_| side != Some(Side::Front)) {
             let bg_color = bg_color.as_srgb_color();
             let rect = Rect::from_origin_size(
                 (self.initial_x, self.initial_y),
@@ -248,20 +334,20 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             );
         }
 
-        // The root clip rectangle is the viewport (in screen coordinates, with the
-        // initial offset already subtracted). Elements outside of this are culled, and
-        // scrollports narrow this rectangle further for their descendants.
-        let viewport_clip_rect = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
-
+        // The root clip rectangle is the viewport, or the part of it being painted (in
+        // surface coordinates). Elements outside of this are culled, and scrollports
+        // narrow this rectangle further for their descendants.
         self.render_element(
             scene,
             root_id,
-            Affine::translate(Vec2 {
-                x: self.initial_x - (viewport_scroll.x * self.scale),
-                y: self.initial_y - (viewport_scroll.y * self.scale),
-            }),
-            viewport_clip_rect,
+            self.root_transform(),
+            clip.intersect(self.viewport_rect()),
         );
+
+        // Everything after this is painted over the page.
+        if side == Some(Side::Behind) {
+            return;
+        }
 
         // Render debug overlay
         if self.dom.devtools().highlight_hover {
@@ -309,10 +395,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     /// ancestor the rows moved `scroll` px while their hit boxes moved
     /// `scale * scroll`, and the last rows of a list never showed.
     fn scrolled_transform(&self, node: &Node, transform: Affine) -> Affine {
-        transform.pre_translate(Vec2 {
-            x: -node.scroll_offset().x * self.scale,
-            y: -node.scroll_offset().y * self.scale,
-        })
+        transform.pre_translate(self.scroll_translation(node))
     }
 
     /// Paint an SVG image as its own isolated group, so blend modes inside the image
@@ -413,10 +496,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         if node.flags.is_inline_root() {
             if let Some(layout) = &cx.element.inline_layout_data {
                 let layout_box = node.final_layout();
-                let x = (layout_box.padding.left + layout_box.border.left) as f64
-                    - node.scroll_offset().x;
+                let x = (layout_box.padding.left + layout_box.border.left) as f64;
                 let y = (layout_box.padding.top + layout_box.border.top) as f64
-                    - node.scroll_offset().y
                     + layout.block_offset as f64;
                 let text_transform =
                     transform * Affine::translate((x * self.scale, y * self.scale));
@@ -448,32 +529,22 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         self.layer_manager.maybe_pop_layer(scene, pushed);
     }
 
-    /// Renders a node, but is guaranteed that the node is an element
-    /// This is because the font_size is calculated from layout resolution and all text is rendered directly here, instead
-    /// of a separate text stroking phase.
-    ///
-    /// In Blitz, text styling gets its attributes from its container element/resolved styles
-    /// In other libraries, text gets its attributes from a `text` element - this is not how HTML works.
-    ///
-    /// Approaching rendering this way guarantees we have all the styles we need when rendering text with not having
-    /// to traverse back to the parent for its styles, or needing to pass down styles
-    fn render_element(
+    /// Where `node_id` is painted under `parent_style_transform`, or `None`
+    /// when it is hidden or paints nothing inside `clip_rect`.
+    pub(crate) fn place(
         &self,
-        scene: &mut impl PaintScene,
         node_id: NodeId,
         parent_style_transform: Affine,
         clip_rect: Rect,
-    ) {
-        let node = &self.dom.as_ref().tree()[node_id];
+    ) -> Option<Placed<'dom>> {
+        let node = &self.dom.tree()[node_id];
 
         // Only draw elements with a style
-        let Some(styles) = node.primary_styles() else {
-            return;
-        };
+        let styles = node.primary_styles()?;
 
         // Neither display: none nor display: contents paints a box.
         if styles.clone_display().outside() == DisplayOutside::None {
-            return;
+            return None;
         }
 
         // Hide inputs with type=hidden
@@ -481,58 +552,29 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         if node.data.is_element_with_tag_name(&local_name!("input"))
             && node.attr(local_name!("type")) == Some("hidden")
         {
-            return;
+            return None;
         }
 
         // Hide elements with a visibility style other than visible
         if styles.get_inherited_box().visibility != StyloVisibility::Visible {
-            return;
+            return None;
+        }
+        if styles.get_effects().opacity == 0.0 {
+            return None;
         }
 
-        let effects = styles.get_effects();
-        let opacity = effects.opacity;
-        if opacity == 0.0 {
-            return;
-        }
-        let has_opacity = opacity < 1.0;
-
-        let clipped_axes = self.clipped_axes(node, &styles);
-        let should_clip = clipped_axes.x || clipped_axes.y;
-        let is_text_input = node
-            .element_data()
-            .and_then(|el| el.text_input_data())
-            .is_some();
-
-        // Apply padding/border offset to inline root
-        let taffy::Layout {
-            size,
-            border,
-            padding,
-            ..
-        } = *node.final_layout();
+        let size = node.final_layout().size;
         let box_size = Size::new(
             size.width as f64 * self.scale,
             size.height as f64 * self.scale,
         );
         let border_box = Rect::from_origin_size(Point::ORIGIN, box_size);
-        let scaled_pb = (padding + border).map(f64::from);
-        let content_position = kurbo::Point {
-            x: scaled_pb.left,
-            y: scaled_pb.top,
-        };
-        let content_box_size = kurbo::Size {
-            width: (size.width as f64 - scaled_pb.left - scaled_pb.right) * self.scale,
-            height: (size.height as f64 - scaled_pb.top - scaled_pb.bottom) * self.scale,
-        };
 
-        // Don't render things that are out of view
-        let overflow = *node.scrollable_overflow();
+        // Don't render things that are out of view. The ink reaches past the
+        // boxes: a shadow still shows once its box has left the view.
+        let overflow = node.scrollable_overflow().union(*node.ink_overflow());
         let transform = self.node_transform(node, parent_style_transform);
-        let screen_transform = Affine::translate(Vec2 {
-            x: -self.initial_x,
-            y: -self.initial_y,
-        }) * transform;
-        let screen_bbox = screen_transform.transform_rect_bbox(overflow.union(border_box));
+        let screen_bbox = transform.transform_rect_bbox(overflow.union(border_box));
 
         // Cull elements that fall entirely outside the current clip rectangle. In addition to
         // the viewport, `clip_rect` is narrowed by any ancestor scrollport (see below), so this
@@ -542,7 +584,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             || screen_bbox.y1 < clip_rect.y0
             || screen_bbox.y0 > clip_rect.y1
         {
-            return;
+            return None;
         }
 
         // Cull elements whose transformed geometry is not representable in f32 (e.g.
@@ -559,8 +601,172 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             .iter()
             .any(|c| c.abs() > f32_max)
         {
-            return;
+            return None;
         }
+
+        // If this element clips its overflow it establishes a scrollport: narrow the clip
+        // rectangle passed to descendants to the visible (clipped) region so that content
+        // scrolled out of view is culled rather than drawn and clipped away. The box used
+        // here matches the clip applied to the content.
+        let clipped_axes = self.clipped_axes(node, &styles);
+        let child_clip = if clipped_axes.x || clipped_axes.y {
+            let frame = create_css_rect(&styles, node.final_layout(), self.scale);
+            let clip_box = if is_text_input(node) {
+                frame.text_input_clip_shape()
+            } else {
+                overflow_clip_shape(&frame, clipped_axes)
+            };
+            clip_rect.intersect(transform.transform_rect_bbox(clip_box.bounding_box()))
+        } else {
+            clip_rect
+        };
+
+        Some(Placed {
+            node,
+            transform,
+            clipped_axes,
+            child_clip,
+        })
+    }
+
+    /// What of the element `id` the walk paints.
+    fn part(&self, id: NodeId) -> Part {
+        let whole = Part {
+            own_box: true,
+            inside: true,
+            own_content: true,
+            bars: true,
+            toward: None,
+        };
+        let slice = self.slice.borrow();
+        let Some(slice) = slice.as_ref() else {
+            return whole;
+        };
+        let Some(at) = slice.path.iter().position(|on_path| *on_path == id) else {
+            return whole;
+        };
+        let behind = slice.side == Side::Behind;
+        match slice.path.get(at + 1) {
+            Some(next) => Part {
+                own_box: behind,
+                own_content: behind,
+                bars: !behind,
+                toward: Some((slice.side, *next)),
+                ..whole
+            },
+            // The scroller itself.
+            None => Part {
+                own_box: behind,
+                inside: !behind,
+                ..whole
+            },
+        }
+    }
+
+    /// Whether `node` clips its content to its own box.
+    pub(crate) fn clips_content(&self, node: &Node) -> bool {
+        node.primary_styles().is_some_and(|styles| {
+            let axes = self.clipped_axes(node, &styles);
+            axes.x || axes.y
+        })
+    }
+
+    /// `node`'s children in the order they are painted, each with the
+    /// transform it is painted under and whether it was hoisted here by its
+    /// `z-index`. `transform` is the one its content is painted with, scrolled.
+    pub(crate) fn painted_children(
+        &self,
+        node: &Node,
+        transform: Affine,
+    ) -> smallvec::SmallVec<[(NodeId, Affine, bool); 8]> {
+        let hoisted = |child: &blitz_dom::HoistedPaintChild| {
+            let position = child.position(node.tree(), node.id);
+            let at = self.settled_position(position.x, position.y);
+            (child.node_id, transform.pre_translate(at), true)
+        };
+        let mut painted = smallvec::SmallVec::new();
+        if let Some(context) = &node.stacking_context {
+            painted.extend(context.neg_z_hoisted_children().map(hoisted));
+        }
+        if let Some(children) = &*node.paint_children.borrow() {
+            for child_id in children {
+                // Fixed-position children of the root element are positioned against
+                // the viewport and do not scroll with it, so cancel out the viewport
+                // scroll (applied in `paint_scene`). A fixed box contained by a
+                // transformed ancestor scrolls with it like any out-of-flow box.
+                let child = &self.dom.tree()[*child_id];
+                let child_transform = if child.position() == Position::Fixed
+                    && Some(node.id) == self.root_element_id
+                {
+                    let scroll = self.dom.viewport_scroll();
+                    transform.pre_translate(Vec2 {
+                        x: on_whole_pixel(scroll.x * self.scale),
+                        y: on_whole_pixel(scroll.y * self.scale),
+                    })
+                } else if let Some(offset) = child.lifted_paint_offset(node.id) {
+                    transform.pre_translate(self.settled_position(offset.x, offset.y))
+                } else {
+                    transform
+                };
+                painted.push((*child_id, child_transform, false));
+            }
+        }
+        if let Some(context) = &node.stacking_context {
+            painted.extend(context.pos_z_hoisted_children().map(hoisted));
+        }
+        painted
+    }
+
+    /// Renders a node, but is guaranteed that the node is an element
+    /// This is because the font_size is calculated from layout resolution and all text is rendered directly here, instead
+    /// of a separate text stroking phase.
+    ///
+    /// In Blitz, text styling gets its attributes from its container element/resolved styles
+    /// In other libraries, text gets its attributes from a `text` element - this is not how HTML works.
+    ///
+    /// Approaching rendering this way guarantees we have all the styles we need when rendering text with not having
+    /// to traverse back to the parent for its styles, or needing to pass down styles
+    fn render_element(
+        &self,
+        scene: &mut impl PaintScene,
+        node_id: NodeId,
+        parent_style_transform: Affine,
+        clip_rect: Rect,
+    ) {
+        let Some(Placed {
+            node,
+            transform,
+            clipped_axes,
+            child_clip: child_clip_rect,
+        }) = self.place(node_id, parent_style_transform, clip_rect)
+        else {
+            return;
+        };
+        let Some(styles) = node.primary_styles() else {
+            return;
+        };
+        let effects = styles.get_effects();
+        let opacity = effects.opacity;
+        let has_opacity = opacity < 1.0;
+        let should_clip = clipped_axes.x || clipped_axes.y;
+        let is_text_input = is_text_input(node);
+
+        // Apply padding/border offset to inline root
+        let taffy::Layout {
+            size,
+            border,
+            padding,
+            ..
+        } = *node.final_layout();
+        let scaled_pb = (padding + border).map(f64::from);
+        let content_position = kurbo::Point {
+            x: scaled_pb.left,
+            y: scaled_pb.top,
+        };
+        let content_box_size = kurbo::Size {
+            width: (size.width as f64 - scaled_pb.left - scaled_pb.right) * self.scale,
+            height: (size.height as f64 - scaled_pb.top - scaled_pb.bottom) * self.scale,
+        };
 
         // Optimise zero-area (/very small area) clips by not rendering at all
         let clip_area = content_box_size.width * content_box_size.height;
@@ -578,21 +784,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // Apply CSS transform property (where transforms are 2d)
 
         let mut cx = self.element_cx(node, *node.final_layout(), transform, custom_widget_scene);
-
-        // If this element clips its overflow it establishes a scrollport: narrow the clip
-        // rectangle passed to descendants to the visible (clipped) region so that content
-        // scrolled out of view is culled rather than drawn and clipped away. The box used
-        // here matches the clip applied to the content below.
-        let child_clip_rect = if should_clip {
-            let clip_box = if is_text_input {
-                cx.frame.text_input_clip_shape()
-            } else {
-                overflow_clip_shape(&cx.frame, clipped_axes)
-            };
-            clip_rect.intersect(screen_transform.transform_rect_bbox(clip_box.bounding_box()))
-        } else {
-            clip_rect
-        };
+        cx.clip = child_clip_rect;
 
         // Compute clip-path (if any) and wrap all rendering in a clip layer
         let clip_path_shape = cx.clip_path_shape();
@@ -638,9 +830,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             None,
         );
 
-        let paints_own_box = !node.is_inline_with_only_block_children();
+        let part = self.part(node_id);
+        let paints_own_box = part.own_box && !node.is_inline_with_only_block_children();
 
-        cx.draw_outline(scene);
+        if part.own_box {
+            cx.draw_outline(scene);
+        }
         if paints_own_box {
             cx.draw_outset_box_shadow(scene);
         }
@@ -703,12 +898,19 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                             cx.draw_background(scene);
                             cx.draw_inset_box_shadow(scene);
                         }
-                        cx.draw_table_row_backgrounds(scene);
-                        cx.draw_table_borders(scene);
+                        if part.own_box {
+                            cx.draw_table_row_backgrounds(scene);
+                            cx.draw_table_borders(scene);
+                        }
                         if paints_own_box {
                             cx.draw_border(scene);
                         }
-                        cx.stroke_devtools(scene);
+                        if part.own_box {
+                            cx.stroke_devtools(scene);
+                        }
+                        if !part.inside {
+                            return;
+                        }
 
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = if is_text_input {
@@ -729,30 +931,27 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                             None,
                             |scene| {
                                 // Now that background has been drawn, offset pos and cx in order to draw our contents scrolled
-                                let content_position = Point {
-                                    x: content_position.x - node.scroll_offset().x,
-                                    y: content_position.y - node.scroll_offset().y,
-                                };
-
                                 cx.transform = self.scrolled_transform(node, cx.transform);
-                                cx.draw_image(scene);
-                                #[cfg(feature = "svg")]
-                                cx.draw_svg(scene);
-                                #[cfg(feature = "custom-widget")]
-                                cx.draw_custom_widget(scene);
-                                cx.draw_sub_document(scene);
-                                cx.draw_input(scene);
-                                cx.draw_text_input_text(scene, content_position);
-                                cx.draw_inline_layout(scene, content_position);
-                                cx.draw_marker(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect);
+                                if part.own_content {
+                                    cx.draw_image(scene);
+                                    #[cfg(feature = "svg")]
+                                    cx.draw_svg(scene);
+                                    #[cfg(feature = "custom-widget")]
+                                    cx.draw_custom_widget(scene);
+                                    cx.draw_sub_document(scene);
+                                    cx.draw_input(scene);
+                                    cx.draw_text_input_text(scene, content_position);
+                                    cx.draw_inline_layout(scene, content_position);
+                                    cx.draw_marker(scene, content_position);
+                                }
+                                cx.draw_children(scene, cx.transform, child_clip_rect, part.toward);
                             },
                         );
 
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
                         #[cfg(feature = "scrollbars")]
-                        {
+                        if part.bars {
                             cx.transform = unscrolled_transform;
                             cx.draw_scrollbars(scene);
                         }
@@ -837,6 +1036,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             list_item: element.list_item_data.as_deref(),
             devtools: self.dom.devtools(),
             custom_widget_scene,
+            clip: Rect::ZERO,
         }
     }
 }
@@ -891,6 +1091,8 @@ struct ElementCx<'dom, 'a> {
     devtools: &'dom DevtoolSettings,
     #[cfg_attr(not(feature = "custom-widget"), expect(unused))]
     custom_widget_scene: Option<&'a CustomWidgetPaint>,
+    /// The part of the surface the element's content can reach.
+    clip: Rect,
 }
 
 /// Converts parley BoundingBox into peniko Rect
@@ -992,13 +1194,7 @@ impl ElementCx<'_, '_> {
 
             let this = ScrollbarRef { node_id, axis };
             let is_active = drag_target == Some(this);
-            // polyvox R-PMQ.10: wide under the finger that drags it.
-            let rect = if is_active && blitz_dom::node::touch_scrollbars() {
-                let wide = blitz_dom::node::TOUCH_DRAG_THICKNESS * self.scale;
-                Rect::new(rect.x1 - wide.max(rect.width()), rect.y0, rect.x1, rect.y1)
-            } else {
-                rect
-            };
+            let rect = self.context.thumb_under_drag(this, rect);
             let is_hovered = hovered_thumb == Some(this);
             let color = match custom_thumb {
                 Some(base) if is_active => crate::color::blend_for_contrast(base, ACTIVE_CONTRAST),
@@ -1086,11 +1282,22 @@ impl ElementCx<'_, '_> {
                 );
             }
 
-            // Render text
+            // Render text, leaving out the lines that cannot reach the clip: a
+            // long paragraph is one element (polyvox R-PMQ.34).
+            let [_, b, c, d, _, y] = transform.as_coeffs();
+            let upright = b == 0.0 && c == 0.0 && d > 0.0;
+            let (top, bottom) = ((self.clip.y0 - y) / d, (self.clip.y1 - y) / d);
+            let shadow = (self.node.text_shadow_reach() * self.scale) as f32;
+            let lines = text_layout.layout.lines().filter(|line| {
+                let m = line.metrics();
+                let (over, under) = (m.content_block_min_coord, m.content_block_max_coord);
+                let lean = (under - over).max(m.line_height) + shadow;
+                !upright || ((under + lean) as f64 >= top && (over - lean) as f64 <= bottom)
+            });
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
                 scene,
-                text_layout.layout.lines(),
+                lines,
                 self.context.dom,
                 transform,
                 TextPaintOptions {
@@ -1252,73 +1459,31 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    /// `toward`: only the children up to this one, or from it on.
     fn draw_children(
         &self,
         scene: &mut impl PaintScene,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        toward: Option<(Side, NodeId)>,
     ) {
-        // Negative z_index hoisted nodes
-
-        if let Some(hoisted) = &self.node.stacking_context {
-            for hoisted_child in hoisted.neg_z_hoisted_children() {
-                let position = hoisted_child.position(self.node.tree(), self.node.id);
-                let pos = kurbo::Vec2 {
-                    x: position.x as f64 * self.scale,
-                    y: position.y as f64 * self.scale,
-                };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
+        let children = self
+            .context
+            .painted_children(self.node, parent_style_transform);
+        let shown = match toward {
+            None => &children[..],
+            Some((side, next)) => {
+                let at = children.iter().position(|(id, ..)| *id == next);
+                match (side, at) {
+                    (Side::Behind, Some(at)) => &children[..=at],
+                    (Side::Behind, None) => &children[..],
+                    (Side::Front, Some(at)) => &children[at..],
+                    (Side::Front, None) => &[],
+                }
             }
-        }
-
-        // Regular children
-        if let Some(children) = &*self.node.paint_children.borrow() {
-            for child_id in children {
-                // Fixed-position children of the root element are positioned against
-                // the viewport and do not scroll with it, so cancel out the viewport
-                // scroll (applied in `paint_scene`). A fixed box contained by a
-                // transformed ancestor scrolls with it like any out-of-flow box.
-                let child = &self.context.dom.as_ref().tree()[*child_id];
-                let child_transform = if child.position() == Position::Fixed
-                    && Some(self.node.id) == self.context.root_element_id
-                {
-                    let scroll = self.context.dom.as_ref().viewport_scroll();
-                    parent_style_transform.pre_translate(kurbo::Vec2 {
-                        x: scroll.x * self.scale,
-                        y: scroll.y * self.scale,
-                    })
-                } else if let Some(offset) = child.lifted_paint_offset(self.node.id) {
-                    parent_style_transform.pre_translate(kurbo::Vec2 {
-                        x: offset.x as f64 * self.scale,
-                        y: offset.y as f64 * self.scale,
-                    })
-                } else {
-                    parent_style_transform
-                };
-                self.render_node(scene, *child_id, child_transform, clip_rect);
-            }
-        }
-
-        // Positive z_index hoisted nodes
-        if let Some(hoisted) = &self.node.stacking_context {
-            for hoisted_child in hoisted.pos_z_hoisted_children() {
-                let position = hoisted_child.position(self.node.tree(), self.node.id);
-                let pos = kurbo::Vec2 {
-                    x: position.x as f64 * self.scale,
-                    y: position.y as f64 * self.scale,
-                };
-                self.render_node(
-                    scene,
-                    hoisted_child.node_id,
-                    parent_style_transform.pre_translate(pos),
-                    clip_rect,
-                );
-            }
+        };
+        for &(child_id, transform, _) in shown {
+            self.render_node(scene, child_id, transform, clip_rect);
         }
     }
 

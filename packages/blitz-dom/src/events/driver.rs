@@ -177,6 +177,16 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         event.is_finger() && self.doc.inner().touch_press.is_some()
     }
 
+    /// polyvox R-PNJ.1: on X11 the first finger moves the core pointer too, so
+    /// winit reports a mouse move before every move of that finger, with the
+    /// finger's button held. Read as a mouse drag it armed a text selection
+    /// 2 px in, and the pan a finger starts 8 px in never began: nothing
+    /// scrolled by touch on a Steam Deck. A mouse move while a finger is down
+    /// is that echo.
+    fn is_echo_of_a_finger(&self, event: &BlitzPointerEvent) -> bool {
+        event.is_mouse() && self.doc.inner().touch_press.is_some()
+    }
+
     /// Move the drag target to the node under a drag, dispatching `dragenter` to the new
     /// target and then `dragleave` to the old one
     fn handle_drag_move(&mut self, event: &BlitzDragEvent, timestamp: Timestamp) -> Option<NodeId> {
@@ -235,6 +245,11 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
     }
 
     fn dispatch_ui_event(&mut self, event: UiEventData, timestamp: Timestamp) {
+        if let UiEventData::PointerMove(data) = &event
+            && self.is_echo_of_a_finger(data)
+        {
+            return;
+        }
         let doc = self.doc.inner();
 
         // A non-hovering pointer (finger) ends hover once it is lifted or cancelled
@@ -271,7 +286,9 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                 // polyvox R-OLR.2: a lone finger going down starts a fresh
                 // gesture, so a press whose lift never arrived cannot hold
                 // hover where it was.
-                if event.is_finger() && fingers <= 1 {
+                // polyvox R-PNJ.1: a mouse button is no finger's echo, so it
+                // ends such a press too and the mouse moves again.
+                if (event.is_finger() && fingers <= 1) || event.is_mouse() {
                     self.doc.inner_mut().touch_press = None;
                 }
                 if !self.finger_is_held(event) {
@@ -297,6 +314,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                                     x: event.screen_x(),
                                     y: event.screen_y(),
                                 },
+                                time: timestamp,
                                 node: doc.mousedown_node_id,
                                 cancelled: stopped_scroll || fingers > 1,
                             });

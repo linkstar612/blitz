@@ -1102,6 +1102,7 @@ version = "0.3.0-beta.7"
 dependencies = [
  "blitz-dom",
  "blitz-html",
+ "blitz-paint",
  "blitz-traits",
  "dioxus-native-dom",
  "dioxus-vdom",
@@ -1126,7 +1127,9 @@ dependencies = [
  "dioxus-native-dom",
  "dioxus-vdom",
  "keyboard-types",
+ "kurbo",
  "markup5ever",
+ "peniko",
  "stylo",
  "taffy",
  "test-that",

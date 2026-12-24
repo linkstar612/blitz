@@ -424,6 +424,11 @@ pub struct BaseDocument {
     pub(crate) resize_observers: HashMap<NodeId, ResizeObserverEntry>,
     /// The trackpad scroll gesture under way, locked to its main axis
     pub(crate) wheel_gesture: WheelGesture,
+    /// The part of the user's scrolls smaller than a device pixel, kept for
+    /// the next one on the same target (polyvox R-PMQ.34).
+    pub(crate) scroll_carry: Option<(crate::scrolling::ScrollTarget, crate::Point<f64>)>,
+    /// What changed since the last paint (polyvox R-PMQ.34).
+    pub(crate) paint_log: crate::paint_changes::PaintLog,
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
@@ -683,6 +688,8 @@ impl BaseDocument {
             pending_events: EventQueue::default(),
             resize_observers: HashMap::new(),
             wheel_gesture: WheelGesture::default(),
+            scroll_carry: None,
+            paint_log: Default::default(),
             text_selection: TextSelection::default(),
             scratch: DocumentScratch::default(),
         };

@@ -91,12 +91,15 @@ fn id(doc: &HtmlDocument, selector: &str) -> NodeId {
 
 type Rect = (f32, f32, f32, f32);
 
-/// `(left, top, right, bottom)` of a node, in document coordinates.
+/// `(left, top, right, bottom)` of a node, in document coordinates, before they
+/// are rounded: a line and a column inside it round one by one, so a list that
+/// moves by part of a pixel moves one of them and not the other.
 fn rect(doc: &HtmlDocument, node: NodeId) -> Rect {
     let n = doc.get_node(node).unwrap();
-    let p = n.absolute_position(0.0, 0.0);
-    let s = n.final_layout().size;
-    (p.x, p.y, p.x + s.width, p.y + s.height)
+    let p = n.absolute_position_unrounded();
+    let (x, y) = (p.x as f32, p.y as f32);
+    let s = n.unrounded_layout().size;
+    (x, y, x + s.width, y + s.height)
 }
 
 /// The columns of one line, relative to the line's own box.
@@ -136,6 +139,18 @@ fn assert_apart(doc: &HtmlDocument, line: &str, when: &str) {
     );
 }
 
+/// The columns of `line` are where they were `before`.
+fn assert_in_place(doc: &HtmlDocument, line: &str, before: &[Rect], width: u32) {
+    let now = columns(doc, line);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+    let same = now.len() == before.len()
+        && now
+            .iter()
+            .zip(before)
+            .all(|(a, b)| near(a.0, b.0) && near(a.1, b.1) && near(a.2, b.2) && near(a.3, b.3));
+    assert!(same, "at {width}px: {now:?}, not {before:?}");
+}
+
 /// Wide enough for the line on one row, and too narrow for it.
 const WIDTHS: [u32; 2] = [620, 300];
 
@@ -164,7 +179,7 @@ fn a_translation_arriving_under_a_line_leaves_its_columns_in_place() {
         doc.resolve_at_frame_time();
         assert_apart(&doc, "#a", "after its translation");
         assert_apart(&doc, "#b", "after the other line's translation");
-        assert_eq!(columns(&doc, "#a"), before, "at {width}px");
+        assert_in_place(&doc, "#a", &before, width);
     }
 }
 
@@ -181,7 +196,7 @@ fn a_newer_line_joining_the_list_leaves_the_older_columns_in_place() {
             assert_apart(&doc, "#a", "after a newer line");
             assert_apart(&doc, &format!("#n{n}"), "as the newer line");
         }
-        assert_eq!(columns(&doc, "#a"), before, "at {width}px");
+        assert_in_place(&doc, "#a", &before, width);
     }
 }
 
@@ -197,7 +212,7 @@ fn a_note_above_the_list_growing_leaves_the_columns_in_place() {
         doc.resolve_at_frame_time();
         assert_apart(&doc, "#a", "after the note grew");
         assert_apart(&doc, "#b", "after the note grew");
-        assert_eq!(columns(&doc, "#a"), before, "at {width}px");
+        assert_in_place(&doc, "#a", &before, width);
     }
 }
 

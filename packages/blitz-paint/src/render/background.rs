@@ -1,6 +1,6 @@
 use super::{ALMOST_OPAQUE, ElementCx, to_image_quality, to_peniko_image};
 use crate::color::{Color, ToColorColor, is_invisible};
-use crate::gradient::to_peniko_gradient;
+use crate::gradient::{painted_part, to_peniko_gradient};
 use anyrender::{AntiAliasing, NonUniformRoundedRect, PaintScene};
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::NodeId;
@@ -408,7 +408,16 @@ impl ElementCx<'_, '_> {
     /// `fixed` behaves as `scroll` on elements affected by a CSS transform
     /// (the transformed element acts as the layer's containing block).
     fn layer_is_fixed(&self, layer: &ImageLayerStyles) -> bool {
-        layer.attachment == StyloBackgroundAttachment::Fixed && !self.is_transformed()
+        let fixed = layer.attachment == StyloBackgroundAttachment::Fixed && !self.is_transformed();
+        if fixed {
+            // It stays while its element scrolls, so a moved picture has it
+            // in the wrong place (polyvox R-PMQ.34).
+            let shown = self
+                .transform
+                .transform_rect_bbox(self.box_rect(layer.clip));
+            self.context.fixed_layers.borrow_mut().push(shown);
+        }
+        fixed
     }
 
     /// The background positioning area and the transform from its coordinate
@@ -663,6 +672,10 @@ impl ElementCx<'_, '_> {
             self.scale,
             &current_color,
         );
+        let painted = painted_part(&gradient, gradient_transform, tile_rect);
+        if painted.is_zero_area() {
+            return;
+        }
         let brush = anyrender::Paint::Gradient(&gradient);
 
         let transform = base_transform.then_translate(Vec2 {
@@ -682,7 +695,7 @@ impl ElementCx<'_, '_> {
                     transform,
                     brush.clone(),
                     gradient_transform,
-                    &tile_rect,
+                    &painted,
                     AntiAliasing::Enabled,
                 );
             }

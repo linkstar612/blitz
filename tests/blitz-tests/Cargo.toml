@@ -16,10 +16,12 @@ blitz-test-harness = { workspace = true }
 blitz-dom = { workspace = true, features = ["accessibility", "autofocus", "floats", "system-fonts", "text-transform-icu", "woff"] }
 blitz-html = { workspace = true }
 blitz-traits = { workspace = true }
-blitz-paint = { workspace = true, features = ["scrollbars", "svg"] }
+blitz-paint = { workspace = true, features = ["custom-widget", "scrollbars", "svg"] }
 dioxus-native-dom = { workspace = true }
 anyrender = { workspace = true }
 anyrender_vello_cpu = { workspace = true }
+kurbo = { workspace = true }
+peniko = { workspace = true }
 
 # DioxusLabs dependencies
 dioxus-core = { workspace = true }
@@ -41,3 +43,7 @@ path = "lib.rs"
 [[test]]
 name = "all"
 path = "tests/all.rs"
+
+[[test]]
+name = "scroll_copy"
+path = "tests/scroll_copy.rs"

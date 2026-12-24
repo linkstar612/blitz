@@ -174,6 +174,14 @@ impl BaseDocument {
         // Clear all damage and dirty flags, walking only subtrees which are
         // marked as (potentially) containing damage.
         let doc_node_id = self.root_node().id;
+        // polyvox R-PMQ.34: any damage at all means the last picture is stale.
+        let root = &self.nodes[root_node_id];
+        if resolve_all
+            || root.damage().is_none_or(|d| !d.is_empty())
+            || root.has_damaged_descendants()
+        {
+            self.paint_log.damaged_resolves += 1;
+        }
         self.clear_damage_and_dirty_flags(doc_node_id);
         timer.record_time("c_damage");
 
@@ -220,22 +228,23 @@ impl BaseDocument {
         timer.print_times(&format!("Resolve({}): ", self.id()));
     }
 
-    fn resolve_transforms(&mut self, node_id: NodeId, resolve_all: bool) -> Rect {
+    /// The scrollable overflow and the ink overflow of `node_id`, in its
+    /// parent's space.
+    fn resolve_transforms(&mut self, node_id: NodeId, resolve_all: bool) -> (Rect, Rect) {
         if !self.nodes.contains_key(node_id) {
-            return Rect::ZERO;
+            return (Rect::ZERO, Rect::ZERO);
         }
 
         let scale = self.viewport.scale_f64();
 
+        // Any damage, not only `RECALCULATE_OVERFLOW`: a new shadow or outline
+        // is repaint damage and changes the ink (polyvox R-PMQ.34).
         // Anonymous boxes are never skipped: damage marking walks the DOM
         // parent chain, which bypasses them, so a damaged descendant may be
         // reachable only through an undamaged anonymous box.
         if !resolve_all
             && !self.nodes[node_id].is_anonymous()
-            && !self.nodes[node_id]
-                .damage()
-                .map(|d| d.contains(style::selector_parser::RestyleDamage::RECALCULATE_OVERFLOW))
-                .unwrap_or(false)
+            && self.nodes[node_id].damage().is_none_or(|d| d.is_empty())
         {
             let node = &self.nodes[node_id];
             let location = node.final_layout().location.map(|v| v as f64 * scale);
@@ -246,7 +255,11 @@ impl BaseDocument {
             }
 
             let overflow = *node.scrollable_overflow();
-            return transform.transform_rect_bbox(overflow);
+            let ink = *node.ink_overflow();
+            return (
+                transform.transform_rect_bbox(overflow),
+                transform.transform_rect_bbox(ink),
+            );
         }
 
         let transform = self.nodes[node_id].set_transform(scale as f32);
@@ -254,6 +267,11 @@ impl BaseDocument {
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
         let h = self.nodes[node_id].final_layout().size.height as f64 * scale;
         let mut overflow = Rect::new(0.0, 0.0, w, h);
+        let mut ink = self.nodes[node_id].own_ink(scale);
+        let mut include = |(child, child_ink): (Rect, Rect)| {
+            overflow = overflow.union(child);
+            ink = ink.union(child).union(child_ink);
+        };
 
         let layout_children = std::mem::take(self.nodes[node_id].layout_children.get_mut());
 
@@ -265,8 +283,7 @@ impl BaseDocument {
                 if self.nodes[child_id].is_out_of_flow() {
                     continue;
                 }
-                let child_rect_in_self = self.resolve_transforms(child_id, resolve_all);
-                overflow = overflow.union(child_rect_in_self);
+                include(self.resolve_transforms(child_id, resolve_all));
             }
         }
         let hoisted_children =
@@ -275,8 +292,7 @@ impl BaseDocument {
             if !self.nodes.contains_key(child_id) {
                 continue;
             }
-            let child_rect_in_self = self.resolve_transforms(child_id, resolve_all);
-            overflow = overflow.union(child_rect_in_self);
+            include(self.resolve_transforms(child_id, resolve_all));
         }
         *self.nodes[node_id].hoisted_children.borrow_mut() = hoisted_children;
         for pseudo in [self.nodes[node_id].before(), self.nodes[node_id].after()] {
@@ -284,11 +300,11 @@ impl BaseDocument {
             if self.nodes[pseudo].is_out_of_flow() {
                 continue;
             }
-            let child_rect_in_self = self.resolve_transforms(pseudo, resolve_all);
-            overflow = overflow.union(child_rect_in_self);
+            include(self.resolve_transforms(pseudo, resolve_all));
         }
 
         *self.nodes[node_id].scrollable_overflow_mut() = overflow;
+        self.nodes[node_id].layout_data_mut().ink_overflow = ink;
         *self.nodes[node_id].layout_children.get_mut() = layout_children;
 
         let scaled_x = self.nodes[node_id].final_layout().location.x as f64 * scale;
@@ -300,7 +316,10 @@ impl BaseDocument {
             Affine::translate((scaled_x, scaled_y))
         };
 
-        full.transform_rect_bbox(overflow)
+        (
+            full.transform_rect_bbox(overflow),
+            full.transform_rect_bbox(ink),
+        )
     }
 
     /// Ensure that the layout_children field is populated for all nodes
@@ -546,9 +565,11 @@ impl BaseDocument {
             }
             let max_x = f64::from(data.final_layout.scroll_width()).max(0.0);
             let max_y = f64::from(data.final_layout.scroll_height()).max(0.0);
-            let offset = &mut data.scroll_offset;
-            offset.x = offset.x.clamp(0.0, max_x);
-            offset.y = offset.y.clamp(0.0, max_y);
+            data.scroll_offset.x = offset.x.clamp(0.0, max_x);
+            data.scroll_offset.y = offset.y.clamp(0.0, max_y);
+            if data.scroll_offset != offset {
+                self.paint_log.damaged_resolves += 1;
+            }
         }
         // The viewport's own offset, against the root's overflow. A zero
         // delta through the scroll API is exactly its clamp.

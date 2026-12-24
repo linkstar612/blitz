@@ -74,14 +74,24 @@ pub(crate) fn to_peniko_gradient(
             flags,
             // compat_mode,
             ..
-        } => radial_gradient((shape, position, items, *flags), origin_rect, current_color),
+        } => radial_gradient(
+            (shape, position, items, *flags),
+            origin_rect,
+            scale,
+            current_color,
+        ),
         GenericGradient::Conic {
             angle,
             position,
             items,
             flags,
             ..
-        } => conic_gradient((angle, position, items, *flags), origin_rect, current_color),
+        } => conic_gradient(
+            (angle, position, items, *flags),
+            origin_rect,
+            scale,
+            current_color,
+        ),
     }
 }
 
@@ -161,9 +171,12 @@ fn linear_gradient(
 fn radial_gradient(
     gradient: RadialGradient,
     rect: Rect,
+    scale: f64,
     current_color: &AbsoluteColor,
 ) -> (peniko::Gradient, Option<Affine>) {
     let (shape, position, items, flags) = gradient;
+    let rect = in_css_px(rect, scale);
+    let device_px = scale;
     let repeating = flags.contains(GradientFlags::REPEATING);
 
     let mut gradient = peniko::Gradient::new_radial((0.0, 0.0), 1.0).with_extend(if repeating {
@@ -249,7 +262,8 @@ fn radial_gradient(
             };
             Some(
                 Affine::scale_non_uniform(gradient_scale.x * scale, gradient_scale.y * scale)
-                    .then_translate(get_translation(position, rect)),
+                    .then_translate(get_translation(position, rect))
+                    .then_scale(device_px),
             )
         } else {
             None
@@ -262,6 +276,7 @@ fn radial_gradient(
 fn conic_gradient(
     gradient: ConicGradient,
     rect: Rect,
+    scale: f64,
     current_color: &AbsoluteColor,
 ) -> (peniko::Gradient, Option<Affine>) {
     let (angle, position, items, flags) = gradient;
@@ -291,10 +306,55 @@ fn conic_gradient(
 
     let gradient_transform = Some(
         Affine::rotate(angle.radians() as f64 - std::f64::consts::PI / 2.0)
-            .then_translate(get_translation(position, rect)),
+            .then_translate(get_translation(position, in_css_px(rect, scale)) * scale),
     );
 
     (gradient, gradient_transform)
+}
+
+/// `rect` in CSS px. The box a gradient fills is in device px, the lengths it
+/// is written with (`circle 27px`, `at 10px 4px`) are not.
+fn in_css_px(rect: Rect, scale: f64) -> Rect {
+    Rect::new(
+        rect.x0 / scale,
+        rect.y0 / scale,
+        rect.x1 / scale,
+        rect.y1 / scale,
+    )
+}
+
+/// The part of `tile` a gradient paints anything in, on whole pixels.
+///
+/// A radial gradient that ends clear (a glow, a cloud, a bubble) paints
+/// nothing past the first of the clear stops it ends with. Asked to fill the
+/// whole box, a renderer still blends that nothing over every pixel: a sky of
+/// 17 such gradients took a phone's GPU 40 ms a frame (polyvox R-POJ.4).
+pub(crate) fn painted_part(
+    gradient: &peniko::Gradient,
+    gradient_transform: Option<Affine>,
+    tile: Rect,
+) -> Rect {
+    let ends = matches!(gradient.kind, peniko::GradientKind::Radial(_))
+        && gradient.extend == peniko::Extend::Pad;
+    let Some(placed) = gradient_transform.filter(|_| ends) else {
+        return tile;
+    };
+    let stops = &gradient.stops;
+    let clear = stops
+        .iter()
+        .rev()
+        .take_while(|s| s.color.components[3] == 0.0)
+        .count();
+    if clear == 0 {
+        return tile;
+    }
+    let reach = f64::from(stops[stops.len() - clear].offset).max(0.0);
+    placed
+        .transform_rect_bbox(Rect::new(-reach, -reach, reach, reach))
+        // A pixel of what is clear already, so no edge of the shape shows.
+        .inflate(1.0, 1.0)
+        .expand()
+        .intersect(tile)
 }
 
 #[inline]
