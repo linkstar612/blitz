@@ -117,6 +117,20 @@ impl<Rend: WindowRenderer> WindowConfig<Rend> {
 /// is not that message and always paints.
 const OWED_PAINT_SKIP_WINDOW: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// polyvox R-PMZ.33: how often a covered window is laid out while its document
+/// keeps changing. Style and layout were more than half of what one changed
+/// line cost a window behind a full-screen game, for a picture nobody sees.
+/// Not never: a layout also takes in what was loaded since the last one and
+/// frees what the document dropped.
+const COVERED_LAYOUT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the frame a window was asked for waits: nobody can see the window,
+/// and its last layout is only `age` old. The frame that brings it back never
+/// waits, and it lays out everything that changed meanwhile.
+pub(crate) fn layout_waits(is_visible: bool, age: Option<std::time::Duration>) -> bool {
+    !is_visible && age.is_some_and(|age| age < COVERED_LAYOUT_INTERVAL)
+}
+
 /// polyvox-vrc R-OMQ.1: an animation's next frame (smooth scroll, the overlay
 /// scrollbar fade, a CSS animation, a custom widget asking for frames) waits
 /// for the display's next refresh instead of being asked for the moment the
@@ -266,6 +280,8 @@ pub struct View<Rend: WindowRenderer> {
     redraw_asked: Arc<std::sync::atomic::AtomicBool>,
     /// The last `redraw` presented a frame and asked for no next one.
     last_frame_settled: bool,
+    /// When the document was last laid out ([`layout_waits`]).
+    laid_out_at: Option<Instant>,
     /// polyvox R-OZL.6: the frame trace's phase times and counts gathered
     /// for this window since its last frame, and its frame number.
     trace_sample: frame_trace::FrameSample,
@@ -430,6 +446,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             owed_paint_done_at: None,
             redraw_asked,
             last_frame_settled: false,
+            laid_out_at: None,
             trace_sample: frame_trace::FrameSample::default(),
             trace_frame: 0,
             scroll_copy: ScrollCopy::default(),
@@ -776,6 +793,13 @@ impl<Rend: WindowRenderer> View<Rend> {
         let frame_start = Instant::now();
         self.anim_frame_due = None;
         let fired_due = self.anim_frame_fired.take();
+        // The `Poll` behind every window event keeps the document running.
+        let age = self.laid_out_at.map(|at| frame_start.duration_since(at));
+        if layout_waits(self.is_visible || self.reveal_pending, age) {
+            self.last_frame_settled = false;
+            return;
+        }
+        self.laid_out_at = Some(frame_start);
         let animation_time = self.current_animation_time();
         let is_visible = self.is_visible;
 
@@ -1396,9 +1420,21 @@ impl<Rend: WindowRenderer> View<Rend> {
 
 #[cfg(test)]
 mod frame_pacing_tests {
-    use super::{animation_period, next_animation_frame, pacing_anchor, refresh_period};
+    use super::{
+        COVERED_LAYOUT_INTERVAL, animation_period, layout_waits, next_animation_frame,
+        pacing_anchor, refresh_period,
+    };
     use std::time::Duration;
     use web_time::Instant;
+
+    #[test]
+    fn a_covered_window_is_laid_out_now_and_then_and_at_once_when_it_is_back() {
+        let just_now = Some(Duration::from_millis(400));
+        assert!(layout_waits(false, just_now), "a line changed behind the game");
+        assert!(!layout_waits(false, Some(COVERED_LAYOUT_INTERVAL)));
+        assert!(!layout_waits(false, None), "it has no layout yet");
+        assert!(!layout_waits(true, Some(Duration::ZERO)), "seen: every change");
+    }
 
     #[test]
     fn refresh_period_follows_the_rate_and_drops_nonsense() {
