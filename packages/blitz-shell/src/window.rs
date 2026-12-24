@@ -14,6 +14,7 @@ use blitz_traits::events::{
     MouseEventButtons, PointerCoords, PointerDetails, UiEvent,
 };
 use blitz_traits::frame_trace::{self, Phase};
+use blitz_traits::owed_frame;
 use blitz_traits::shell::Viewport;
 use winit::dpi::{LogicalPosition, PhysicalInsets, PhysicalPosition};
 use winit::keyboard::PhysicalKey;
@@ -851,7 +852,15 @@ impl<Rend: WindowRenderer> View<Rend> {
             self.reveal_after_frame();
         }
 
-        self.last_frame_settled = painted && !is_animating && !self.surface_size_dirty;
+        // polyvox R-POJ.6: the renderer gave this frame up, so what changed is
+        // on the screen only once another one is drawn.
+        let owed = owed_frame::take();
+        if painted && owed {
+            self.request_redraw();
+        }
+
+        self.last_frame_settled =
+            painted && !owed && !is_animating && !self.surface_size_dirty;
         if !is_blocked && is_visible && is_animating {
             match fade_due {
                 Some(due) => self.anim_frame_due = Some(due),
