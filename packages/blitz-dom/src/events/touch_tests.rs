@@ -5,12 +5,14 @@
 //! Polyvox kit control does, and records where clicks land.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use atomic_refcell::AtomicRefCell;
 use blitz_traits::events::{
     BlitzPointerEvent, BlitzPointerId, DomEvent, DomEventData, EventState, MouseEventButton,
     MouseEventButtons, PointerCoords, PointerDetails, UiEvent,
 };
+use blitz_traits::input_clock;
 use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use keyboard_types::Modifiers;
@@ -225,12 +227,8 @@ fn a_drag_measured_on_screen_cancels_even_when_the_page_moves_with_the_finger() 
 fn a_press_that_stops_a_fling_clicks_nothing() {
     let (mut doc, rows) = make_doc(false);
     let (mut clicks, mut t) = (Vec::new(), Touch::new());
-    doc.scroll_animation = ScrollAnimationState::Fling(FlingState {
-        target: rows[0],
-        last_seen_time: 0.0,
-        x_velocity: 0.0,
-        y_velocity: 2.0,
-    });
+    let fling = FlingState::new(rows[0], 0.0, 0.0, 2.0).expect("a fast flick");
+    doc.scroll_animation = ScrollAnimationState::Fling(fling);
     down(&mut doc, &mut clicks, &mut t, F1, 50.0, 10.0);
     assert_eq!(
         doc.scroll_animation,
@@ -244,6 +242,89 @@ fn a_press_that_stops_a_fling_clicks_nothing() {
     down(&mut doc, &mut clicks, &mut t, F1, 50.0, 10.0);
     up(&mut doc, &mut clicks, &mut t, F1, 50.0, 10.0);
     assert_eq!(clicks, vec![rows[0]]);
+}
+
+/// A finger that goes up by `step` px every 10 ms for 100 ms and leaves after `rest_ms` more,
+/// with every touch handed on at once, as a phone does after a slow frame. `aged`: the shell
+/// says when each of them happened.
+fn flick_after_a_slow_frame(step: f32, rest_ms: u64, aged: bool) -> Option<FlingState> {
+    let (mut doc, _rows) = make_doc(false);
+    let (mut clicks, mut t) = (Vec::new(), Touch::new());
+    let begin = Instant::now();
+    let long_ago = Duration::from_millis(1_000);
+    let at = |ms: u64| {
+        let age = begin.elapsed() + long_ago - Duration::from_millis(ms);
+        input_clock::set_age(if aged { age } else { Duration::ZERO });
+    };
+    at(0);
+    down(&mut doc, &mut clicks, &mut t, F1, 50.0, 90.0);
+    let mut y = 80.0;
+    for i in 1..=11 {
+        at(i * 10);
+        move_to(&mut doc, &mut clicks, &t, F1, 50.0, y, 80.0 - y);
+        y -= step;
+    }
+    at(110 + rest_ms);
+    up(&mut doc, &mut clicks, &mut t, F1, 50.0, y + step);
+    input_clock::set_age(Duration::ZERO);
+    match doc.scroll_animation {
+        ScrollAnimationState::Fling(fling) => Some(fling),
+        _ => None,
+    }
+}
+
+/// polyvox R-PMQ.11: 2 px every 10 ms is 200 px a second, however late the touches arrive.
+#[test]
+fn a_fling_goes_at_the_speed_of_the_finger_after_a_slow_frame() {
+    let fling = flick_after_a_slow_frame(2.0, 0, true).expect("a flick");
+    let want = FlingState::new(fling.target, 0.0, 0.0, -0.2).unwrap();
+    let off = (fling.way.y / want.way.y - 1.0).abs();
+    assert!(off < 0.1, "{} px for {} px", fling.way.y, want.way.y);
+    assert!(
+        fling.way.y.abs() < 20.0,
+        "a slow lift stays about where it is"
+    );
+}
+
+/// One touch event that holds a whole flick, the most a slow frame can do: the page goes
+/// with it from where the finger left the slop, and on.
+#[test]
+fn a_flick_that_came_as_one_touch_moves_the_page_and_flings() {
+    let (mut doc, rows) = make_doc(false);
+    let (mut clicks, mut t) = (Vec::new(), Touch::new());
+    let begin = Instant::now();
+    let at = |ms: u64| {
+        input_clock::set_age(begin.elapsed() + Duration::from_millis(1_000 - ms));
+    };
+    at(0);
+    down(&mut doc, &mut clicks, &mut t, F1, 50.0, 90.0);
+    at(50);
+    move_to(&mut doc, &mut clicks, &t, F1, 50.0, 40.0, 0.0);
+    let list = doc.nodes[rows[0]].parent.unwrap();
+    assert_eq!(doc.nodes[list].scroll_offset().y, 42.0);
+    up(&mut doc, &mut clicks, &mut t, F1, 50.0, 40.0);
+    input_clock::set_age(Duration::ZERO);
+    let ScrollAnimationState::Fling(fling) = &doc.scroll_animation else {
+        panic!("no fling");
+    };
+    let want = FlingState::new(fling.target, 0.0, 0.0, -0.84).unwrap();
+    let off = (fling.way.y / want.way.y - 1.0).abs();
+    assert!(off < 0.1, "{} px for {} px", fling.way.y, want.way.y);
+}
+
+#[test]
+fn a_finger_that_rested_before_it_left_flings_nothing() {
+    assert_eq!(flick_after_a_slow_frame(4.0, 150, true), None);
+}
+
+/// A shell that knows no ages still flings no faster than Android's fastest.
+#[test]
+fn touches_without_an_age_fling_no_faster_than_the_fastest() {
+    let Some(fling) = flick_after_a_slow_frame(6.0, 0, false) else {
+        return;
+    };
+    let most = FlingState::new(fling.target, 0.0, 0.0, -8.0).unwrap();
+    assert!(fling.way.y >= most.way.y, "{} px", fling.way.y);
 }
 
 #[test]
