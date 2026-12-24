@@ -15,6 +15,7 @@ use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::{ColorScheme, Viewport};
 use keyboard_types::Modifiers;
 
+use crate::events::DragMode;
 use crate::scrolling::{FlingState, ScrollAnimationState};
 use crate::{
     Attribute, BaseDocument, Document, DocumentConfig, EventDriver, EventHandler, qual_name,
@@ -398,6 +399,67 @@ fn a_finger_drag_that_scrolls_enters_and_leaves_only_the_pressed_row() {
     );
     assert_eq!(entered, vec![2], "rows entered");
     assert_eq!(left, vec![2], "rows left");
+}
+
+/// winit on X11 reports the first finger as a mouse move as well, just before
+/// the finger's own press or move, with the button the finger holds
+/// (`xinput2_touch` in winit-x11, polyvox R-PNJ.1). The lift has none.
+fn x11_echo(doc: &mut BaseDocument, clicks: &mut Vec<NodeId>, t: &Touch, x: f32, y: f32) {
+    move_to(doc, clicks, t, BlitzPointerId::Mouse, x, y, 0.0);
+}
+
+#[test]
+fn an_x11_finger_drag_scrolls_and_selects_nothing() {
+    let (mut doc, rows) = make_doc(false);
+    let list = doc.nodes[rows[0]].parent.expect("the list");
+    let (mut clicks, mut t) = (Vec::new(), Touch::new());
+    x11_echo(&mut doc, &mut clicks, &t, 50.0, 90.0);
+    down(&mut doc, &mut clicks, &mut t, F1, 50.0, 90.0);
+    for i in 1..=8 {
+        let y = 90.0 - 10.0 * i as f32;
+        x11_echo(&mut doc, &mut clicks, &t, 50.0, y);
+        assert_ne!(doc.drag_mode, DragMode::Selecting, "the finger selects");
+        move_to(&mut doc, &mut clicks, &t, F1, 50.0, y, 0.0);
+        doc.resolve(0.0);
+    }
+    assert!(
+        doc.nodes[list].scroll_offset().y > 40.0,
+        "the drag did not scroll the list: {:?}",
+        doc.nodes[list].scroll_offset()
+    );
+    up(&mut doc, &mut clicks, &mut t, F1, 50.0, 10.0);
+    assert!(clicks.is_empty(), "the drag clicked {clicks:?}");
+    assert_eq!(doc.get_hover_node_id(), None, "hover outlived the lift");
+}
+
+#[test]
+fn an_x11_finger_tap_that_rolls_a_little_still_clicks() {
+    // 4 px is past the mouse's 2 px selection threshold and inside the
+    // finger's 8 px slop.
+    let (mut doc, rows) = make_doc(false);
+    let (mut clicks, mut t) = (Vec::new(), Touch::new());
+    x11_echo(&mut doc, &mut clicks, &t, 50.0, 10.0);
+    down(&mut doc, &mut clicks, &mut t, F1, 50.0, 10.0);
+    x11_echo(&mut doc, &mut clicks, &t, 50.0, 14.0);
+    move_to(&mut doc, &mut clicks, &t, F1, 50.0, 14.0, 0.0);
+    up(&mut doc, &mut clicks, &mut t, F1, 50.0, 14.0);
+    assert_eq!(clicks, vec![rows[0]]);
+}
+
+#[test]
+fn a_mouse_press_ends_a_finger_whose_lift_was_lost() {
+    let (mut doc, rows) = make_doc(false);
+    let (mut clicks, mut t) = (Vec::new(), Touch::new());
+    let mouse = BlitzPointerId::Mouse;
+    down(&mut doc, &mut clicks, &mut t, F1, 50.0, 10.0);
+    // The lift never comes. The shell's own button state starts over.
+    t = Touch::new();
+    down(&mut doc, &mut clicks, &mut t, mouse, 50.0, 50.0);
+    assert_eq!(doc.touch_press, None);
+    up(&mut doc, &mut clicks, &mut t, mouse, 50.0, 50.0);
+    assert_eq!(clicks, vec![rows[1]]);
+    move_to(&mut doc, &mut clicks, &t, mouse, 50.0, 90.0, 0.0);
+    assert_eq!(doc.get_hover_node_id(), Some(rows[2]));
 }
 
 #[test]
