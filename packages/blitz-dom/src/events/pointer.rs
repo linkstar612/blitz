@@ -505,7 +505,8 @@ pub(crate) fn handle_pointerdown(
     let (x, y) = (event.page_x(), event.page_y());
     let (button, mods) = (event.button, event.mods);
 
-    // A finger only moves focus once it is lifted without panning (see `handle_pointerup`)
+    // A finger only moves focus once it is lifted without panning, as the default action
+    // of its click (see `handle_click`)
     let moves_focus = button == MouseEventButton::Main && !event.is_finger();
 
     let Some(hit) = doc.hit(x, y) else {
@@ -753,9 +754,6 @@ pub(crate) fn handle_pointerup(
     if do_click {
         match event.button {
             MouseEventButton::Main => {
-                if event.is_finger() {
-                    doc.focus_nearest_focussable_ancestor_at(click_target, timestamp);
-                }
                 doc.queue_ua_event(click_target, DomEventData::Click(event.clone()), timestamp);
             }
             MouseEventButton::Secondary => {
@@ -775,6 +773,15 @@ pub(crate) fn handle_click(
     event: &BlitzPointerEvent,
     timestamp: Timestamp,
 ) {
+    // polyvox R-OZO.8: a finger's tap moves focus here, after the click's handlers, so a
+    // page that prevents the click keeps the focused field (a picker whose rows leave its
+    // search field, and the on-screen keyboard, alone). A prevented `pointerdown` does not
+    // keep it: every Polyvox kit control prevents that one, and a tap on a control still
+    // takes the focus from a field. A mouse and a pen moved focus on the press.
+    if event.is_finger() {
+        doc.focus_nearest_focussable_ancestor_at(target, timestamp);
+    }
+
     let double_click_event = event.clone();
 
     let mut maybe_node_id = Some(target);

@@ -2,8 +2,15 @@
 //! ancestor (including `tabindex="-1"` elements), and clears focus when there is
 //! none. Mice move focus on pointerdown, fingers on a tap.
 
-use blitz_test_harness::{Harness, HarnessOptions, mouse_pointer_event};
-use blitz_traits::events::{UiEvent, UiEventData};
+use blitz_dom::{Document, EventDriver, EventHandler, NodeId};
+use blitz_test_harness::{
+    Harness, HarnessOptions, mouse_pointer_event, pointer_event, touch_pointer_event,
+};
+use blitz_traits::events::{
+    BlitzPointerEvent, BlitzPointerId, DomEvent, EventState, MouseEventButton, MouseEventButtons,
+    UiEvent, UiEventData,
+};
+use keyboard_types::Modifiers;
 
 fn harness() -> Harness {
     Harness::from_html_with(
@@ -103,6 +110,91 @@ fn fingers_move_focus_on_tap_not_touchstart() {
     assert_eq!(harness.focused(), Some(harness.node("#text")));
     harness.touch_up(1, x, y);
     assert_eq!(harness.focused(), Some(harness.node("#button")));
+}
+
+/// Prevents the default action of every event of one name.
+struct Prevent(&'static str);
+
+impl EventHandler for Prevent {
+    fn handle_event(
+        &mut self,
+        _chain: &[NodeId],
+        event: &mut DomEvent,
+        _doc: &mut dyn Document,
+        event_state: &mut EventState,
+    ) {
+        if event.name() == self.0 {
+            event_state.prevent_default();
+        }
+    }
+}
+
+/// Press and release on `selector` while every event named `prevented` is prevented.
+fn press_preventing(
+    harness: &mut Harness,
+    selector: &str,
+    prevented: &'static str,
+    pointer: fn(f32, f32) -> BlitzPointerEvent,
+) {
+    let (x, y) = harness.center_of(selector);
+    let mut driver = EventDriver::new(&mut harness.doc, Prevent(prevented));
+    driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerDown(pointer(x, y))));
+    driver.handle_ui_event(UiEvent::untimed(UiEventData::PointerUp(pointer(x, y))));
+}
+
+fn finger(x: f32, y: f32) -> BlitzPointerEvent {
+    touch_pointer_event(1, x, y)
+}
+
+fn pen(x: f32, y: f32) -> BlitzPointerEvent {
+    pointer_event(
+        BlitzPointerId::pen(),
+        x,
+        y,
+        MouseEventButton::Main,
+        MouseEventButtons::None,
+        Modifiers::default(),
+    )
+}
+
+/// polyvox R-OZO.8: a picker's rows prevent the click so that its search field, and the
+/// on-screen keyboard, stay as they are.
+#[test]
+fn a_finger_whose_click_is_prevented_leaves_focus_alone() {
+    let mut harness = harness();
+    harness.click("#text");
+    for selector in ["#plain", "#button"] {
+        press_preventing(&mut harness, selector, "click", finger);
+        assert_eq!(
+            harness.focused(),
+            Some(harness.node("#text")),
+            "a tap on {selector} moved the focus"
+        );
+    }
+    harness.tap("#plain");
+    assert_eq!(harness.focused(), Some(harness.node("html")));
+}
+
+/// polyvox R-OZO.8: a control that prevents its press still takes the focus from a field
+/// when a finger taps it, which puts the on-screen keyboard away.
+#[test]
+fn a_finger_whose_press_is_prevented_still_moves_focus() {
+    let mut harness = harness();
+    harness.click("#text");
+    press_preventing(&mut harness, "#plain", "pointerdown", finger);
+    assert_eq!(harness.focused(), Some(harness.node("html")));
+}
+
+/// polyvox R-OZO.8: a mouse and a pen move focus on the press, so preventing the press is
+/// what keeps it.
+#[test]
+fn a_mouse_or_pen_whose_press_is_prevented_leaves_focus_alone() {
+    let mut harness = harness();
+    harness.click("#text");
+    for pointer in [mouse_pointer_event, pen] {
+        press_preventing(&mut harness, "#plain", "pointerdown", pointer);
+        assert_eq!(harness.focused(), Some(harness.node("#text")));
+    }
 }
 
 #[test]
