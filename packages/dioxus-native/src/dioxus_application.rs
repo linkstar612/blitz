@@ -41,6 +41,15 @@ pub enum DioxusNativeEvent {
     /// OS, this never exits the event loop, even when it removes the last
     /// window, so a short-lived picker or flyout cannot end the app.
     CloseWindow(WindowId),
+
+    /// polyvox-vrc R-LNX.10: an input event made inside the program, handled as
+    /// if the system had sent it to `window`. The app is also shown on a panel
+    /// in a VR headset, whose laser presses it, and an X server passes a window
+    /// no pointer event from another client that winit would take.
+    Input {
+        window: WindowId,
+        event: WindowEvent,
+    },
 }
 
 thread_local! {
@@ -242,6 +251,10 @@ impl DioxusNativeApplication {
                 // own close path does (winit#4135). No exit-when-empty check.
                 let window = self.inner.windows.remove(window_id);
                 drop(window);
+            }
+
+            DioxusNativeEvent::Input { window, event } => {
+                self.window_event(event_loop, *window, event.clone());
             }
 
             // Suppress unused variable warning
