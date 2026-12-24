@@ -105,12 +105,13 @@ impl BlitzDomPainter<'_, '_> {
     }
 
     pub(crate) fn padding_box_path(&self, node: &Node) -> BezPath {
-        match node.primary_styles() {
-            Some(style) => {
-                create_css_rect(&style, node.final_layout(), self.scale).padding_box_path()
-            }
-            None => BezPath::new(),
-        }
+        let Some(style) = node.primary_styles() else {
+            return BezPath::new();
+        };
+        let mut path = create_css_rect(&style, node.final_layout(), self.scale).padding_box_path();
+        // A fill closes the outline by itself, a point is only inside a closed one.
+        path.close_path();
+        path
     }
 
     /// The surface `id`'s overlay scrollbars are drawn on, `None` when none

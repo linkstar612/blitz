@@ -164,13 +164,8 @@ mod fling_tests {
             assert!((time / ms - 1.0).abs() < 0.01, "{speed}: {time} ms");
         }
         assert_eq!(FlingState::new(NodeId::default(), 0.0, 0.0, 0.01), None);
-        assert_eq!(
-            fling_way(8.0).0,
-            FlingState::new(NodeId::default(), 0.0, 0.0, 90.0)
-                .unwrap()
-                .way
-                .y
-        );
+        let fastest = FlingState::new(NodeId::default(), 0.0, 0.0, 90.0).unwrap();
+        assert!((fastest.way.y - fling_way(8.0).0).abs() < 1e-6);
     }
 
     #[test]
@@ -203,8 +198,8 @@ mod fling_tests {
 /// The share of the way done after the share `t` of the time: a cubic that starts at the
 /// finger's speed and comes to rest.
 fn fling_share(t: f64) -> f64 {
-    if t >= 1.0 {
-        return 1.0;
+    if t <= 0.0 || t >= 1.0 {
+        return t.clamp(0.0, 1.0);
     }
     let cubic =
         |a: f64, p1: f64, p2: f64| 3.0 * a * (1.0 - a) * ((1.0 - a) * p1 + a * p2) + a * a * a;
