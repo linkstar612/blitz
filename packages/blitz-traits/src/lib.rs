@@ -4,9 +4,12 @@
 pub mod devtools;
 pub mod events;
 pub mod frame_trace;
+pub mod input_clock;
 pub mod navigation;
 pub mod net;
 pub mod node_id;
+pub mod owed_frame;
+pub mod scroll_copy;
 pub mod shell;
 pub mod text_demand;
 pub mod text_raster;

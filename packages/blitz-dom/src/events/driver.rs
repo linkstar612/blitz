@@ -260,6 +260,7 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
                                     x: event.screen_x(),
                                     y: event.screen_y(),
                                 },
+                                time: super::pointer::touch_ms(),
                                 node: doc.mousedown_node_id,
                                 cancelled: stopped_scroll || fingers > 1,
                             });
