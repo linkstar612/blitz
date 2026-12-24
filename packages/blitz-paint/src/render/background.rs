@@ -1,6 +1,6 @@
 use super::{ElementCx, to_image_quality, to_peniko_image};
 use crate::color::{Color, ToColorColor, is_invisible};
-use crate::gradient::to_peniko_gradient;
+use crate::gradient::{painted_part, to_peniko_gradient};
 use anyrender::PaintScene;
 use blitz_dom::NodeId;
 use blitz_dom::node::{ImageData, ImageResourceData, SpecialElementData};
@@ -612,6 +612,10 @@ impl ElementCx<'_, '_> {
             self.scale,
             &current_color,
         );
+        let painted = painted_part(&gradient, gradient_transform, tile_rect);
+        if painted.is_zero_area() {
+            return;
+        }
         let brush = anyrender::Paint::Gradient(&gradient);
 
         let transform = base_transform.then_translate(Vec2 {
@@ -631,7 +635,7 @@ impl ElementCx<'_, '_> {
                     transform,
                     brush.clone(),
                     gradient_transform,
-                    &tile_rect,
+                    &painted,
                 );
             }
         }
