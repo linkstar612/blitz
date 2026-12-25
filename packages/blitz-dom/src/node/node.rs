@@ -719,15 +719,17 @@ impl Node {
     // snapshotted (pre-change) state against the current state and invalidates
     // only the elements matched by selectors that depend on the changed state
     // bits. Ancestors are marked dirty so the traversal reaches this node.
+    /// No paint reads this state: rules do, and the style walk counts what it
+    /// computes again. So setting it is no content write (polyvox R-PMQ.34).
     pub fn hover(&mut self) {
-        if let Some(data) = self.element_data_mut() {
+        if let Some(data) = self.data.downcast_element_painting() {
             data.element_state.insert(ElementState::HOVER);
         }
         self.mark_ancestors_dirty();
     }
 
     pub fn unhover(&mut self) {
-        if let Some(data) = self.element_data_mut() {
+        if let Some(data) = self.data.downcast_element_painting() {
             data.element_state.remove(ElementState::HOVER);
         }
         self.mark_ancestors_dirty();
@@ -831,6 +833,9 @@ impl Node {
     }
 
     pub fn subdoc_mut(&mut self) -> Option<&mut dyn Document> {
+        // Asked for by shared reference first: a mutable one counts as a
+        // content write, and every event asks (polyvox R-PMQ.34).
+        self.subdoc()?;
         self.element_data_mut().and_then(|el| el.sub_doc_data_mut())
     }
 

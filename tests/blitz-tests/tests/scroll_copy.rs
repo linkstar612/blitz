@@ -487,6 +487,77 @@ fn a_widget_moves_only_while_it_says_nothing_changed() {
     }
 }
 
+/// The scroll arrives as an event, and an event that changes the offset alone
+/// writes nothing: a wheel over the page and a finger on it move the picture.
+#[test]
+fn a_wheel_and_a_finger_move_the_picture() {
+    let _alone = alone();
+    let page = &scroll_pages::pages()[0];
+    for finger in [false, true] {
+        let mut surface = Buffer::default();
+        let mut open = Open::new(&page.html, 1.0);
+        // The left margin: no card comes under the pointer.
+        let at = |step: u32| (4.0, 260.0 - 20.0 * step as f32);
+        if finger {
+            open.harness.touch_down(1, 4.0, 260.0);
+        }
+        open.frame(&mut surface);
+        let mut verdicts = Vec::new();
+        for step in 1..=8 {
+            let (x, y) = at(step);
+            if finger {
+                open.harness.touch_move(1, x, y);
+            } else {
+                open.harness.wheel_at(4.0, 260.0, 0.0, -20.0);
+            }
+            let (verdict, shown, whole) = open.frame(&mut surface);
+            if whole.is_some() {
+                assert_same(&shown, whole, open.at.width);
+            }
+            verdicts.push(verdict);
+        }
+        // The first one or two find no kept picture, or are the finger's slop.
+        let moved = |v: &&Option<Verdict>| matches!(v, Some(Verdict::Copied { .. }));
+        let n = verdicts.iter().filter(moved).count();
+        assert!(n >= 6, "finger: {finger}, {n} of 8 moved: {verdicts:?}");
+    }
+}
+
+/// A pointer that rests on the page has another row under it after every notch.
+/// That stops no picture from moving, unless a rule paints the row it is on.
+#[test]
+fn a_row_under_the_pointer_paints_whole_only_when_a_rule_lights_it() {
+    let _alone = alone();
+    let page = &scroll_pages::pages()[0];
+    let lit = page
+        .html
+        .replace("</style>", ".card:hover { background: #7aa2f7 }</style>");
+    for (html, rule) in [(&page.html, false), (&lit, true)] {
+        let mut surface = Buffer::default();
+        let mut open = Open::new(html, 1.0);
+        open.harness.move_mouse_to(120.0, 160.0);
+        open.frame(&mut surface);
+        let (mut moved, mut restyled) = (0, 0);
+        for _ in 0..12 {
+            open.harness.wheel_at(120.0, 160.0, 0.0, -37.0);
+            let (verdict, shown, whole) = open.frame(&mut surface);
+            if whole.is_some() {
+                assert_same(&shown, whole, open.at.width);
+            }
+            match verdict {
+                Some(Verdict::Copied { .. }) => moved += 1,
+                Some(Verdict::Refused(Refusal::Restyle)) => restyled += 1,
+                _ => {}
+            }
+        }
+        if rule {
+            assert!(restyled > 2, "{moved} moved, {restyled} restyled");
+        } else {
+            assert!(moved >= 10, "{moved} moved, {restyled} restyled");
+        }
+    }
+}
+
 /// A finger that moves less than a device pixel at a time still scrolls: the
 /// remainder is carried, and the offset is always on a device pixel.
 #[test]
