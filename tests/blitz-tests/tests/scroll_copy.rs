@@ -558,53 +558,48 @@ fn a_row_under_the_pointer_paints_whole_only_when_a_rule_lights_it() {
     }
 }
 
-/// A list with a background of its own, right under a line of text, in a page that
-/// scrolls too. They take turns: both move their picture, and neither leaves its
-/// scrollbar standing where it was.
+/// A list with a background of its own in a page that scrolls too, once by itself and
+/// once right under a line of text, whose ink may hang into its first row. They take
+/// turns: both move their picture, and neither leaves its scrollbar where it was.
 #[test]
 fn a_list_and_its_page_take_turns() {
     let _alone = alone();
     let rows = "<div class='row'></div>".repeat(40);
-    let html = format!(
-        "<!doctype html><style>
-           html, body {{ margin: 0; background: #0d0d0d; color: #ddd }}
-           #s {{ height: 320px; overflow-y: auto; background: #0d0d0d }}
-           #list {{ height: 150px; overflow-y: auto; background: #1a1a19; margin: 0 30px 0 8px }}
-           .row {{ height: 22px; margin: 4px; background: #5e3a23 }}
-           .block {{ height: 130px; margin: 0 30px 10px 8px; background: #234a5e }}
-           p {{ margin: 0 8px 2px; font-size: 14px }}
-         </style>
-         <div id='s'><div class='block'></div><p>A line of text</p><div id='list'>{rows}</div>{}</div>",
-        "<div class='block'></div>".repeat(6)
-    );
-    let mut surface = Buffer::default();
-    let mut open = Open::new(&html, 1.0);
-    let list = open
-        .harness
-        .base()
-        .query_selector("#list")
-        .unwrap()
-        .unwrap();
-    open.frame(&mut surface);
-    let mut refused = Vec::new();
-    for turn in 0..6 {
-        let node = [open.scroller, list][turn % 2];
-        for step in 0..3 {
+    let blocks = "<div class='block'></div>".repeat(6);
+    let mut wrong = Vec::new();
+    for above in ["", "<p>A line of text</p>"] {
+        let html = format!(
+            "<!doctype html><style>
+               html, body {{ margin: 0; background: #0d0d0d; color: #ddd }}
+               #s {{ height: 320px; overflow-y: auto; background: #0d0d0d }}
+               #list {{ height: 150px; overflow-y: auto; background: #1a1a19; margin: 0 30px 0 8px }}
+               .row {{ height: 22px; margin: 4px; background: #5e3a23 }}
+               .block {{ height: 130px; margin: 0 30px 10px 8px; background: #234a5e }}
+               p {{ margin: 0 8px 2px; font-size: 14px }}
+             </style>
+             <div id='s'><div class='block'></div>{above}<div id='list'>{rows}</div>{blocks}</div>"
+        );
+        let mut surface = Buffer::default();
+        let mut open = Open::new(&html, 1.0);
+        let list = open.harness.base().query_selector("#list");
+        let list = list.unwrap().unwrap();
+        open.frame(&mut surface);
+        for frame in 0..18 {
+            // Three frames each. The first of all has no picture to move yet.
+            let node = [open.scroller, list][frame / 3 % 2];
             open.scroll(node, 0.0, 7.0);
             let (verdict, shown, whole) = open.frame(&mut surface);
-            let off = whole.and_then(|w| scroll_pages::difference(&shown, &w, open.at.width));
+            if frame > 0 && !matches!(verdict, Some(Verdict::Copied { .. })) {
+                wrong.push(format!("{above:?}, frame {frame}: {verdict:?}"));
+            }
             // Rounding is a few steps at most, a scrollbar left behind is a hundred.
-            assert!(
-                off.is_none_or(|(_, most, _)| most <= 4),
-                "turn {turn}, step {step}: {off:?}"
-            );
-            if !matches!(verdict, Some(Verdict::Copied { .. })) {
-                refused.push((turn, step, verdict));
+            let off = whole.and_then(|w| scroll_pages::difference(&shown, &w, open.at.width));
+            if off.is_some_and(|(_, most, _)| most > 4) {
+                wrong.push(format!("{above:?}, frame {frame} is off: {off:?}"));
             }
         }
     }
-    // The first frame of all has no picture to move yet.
-    assert!(refused.len() <= 1, "{refused:?}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A finger that moves less than a device pixel at a time still scrolls: the
