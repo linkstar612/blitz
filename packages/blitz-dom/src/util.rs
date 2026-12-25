@@ -4,10 +4,14 @@ use keyboard_types::Modifiers;
 use std::borrow::Cow;
 use style::color::AbsoluteColor;
 
+/// The key that select all, copy, paste and "to the end of the text" go with. An app
+/// that sends the document such a chord itself reads it here: a copy of its own went
+/// stale when Cmd turned from SUPER into META (polyvox R-OZO.8).
 #[cfg(target_os = "macos")]
-pub(crate) const ACTION_MOD: Modifiers = Modifiers::META;
+pub const ACTION_MOD: Modifiers = Modifiers::META;
+/// The key that select all, copy, paste and "to the end of the text" go with.
 #[cfg(not(target_os = "macos"))]
-pub(crate) const ACTION_MOD: Modifiers = Modifiers::CONTROL;
+pub const ACTION_MOD: Modifiers = Modifiers::CONTROL;
 
 pub type Color = AlphaColor<Srgb>;
 
