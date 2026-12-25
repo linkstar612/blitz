@@ -915,7 +915,11 @@ impl Node {
         self.element_data().and_then(|el| el.sub_doc_data())
     }
 
+    /// Asks by shared reference first: every event a node gets comes through here,
+    /// a scrolled frame has one, and a mutable reference counts as a content write
+    /// (polyvox R-PMQ.34).
     pub fn subdoc_mut(&mut self) -> Option<&mut dyn Document> {
+        self.subdoc()?;
         self.element_data_mut().and_then(|el| el.sub_doc_data_mut())
     }
 
