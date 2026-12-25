@@ -306,8 +306,8 @@ fn flick_after_a_slow_frame(step: f32, rest_ms: u64, aged: bool) -> Option<Fling
     at(&mut t, 110 + rest_ms);
     up(&mut doc, &mut clicks, &mut t, F1, 50.0, y + step);
     input_clock::set_age(Duration::ZERO);
-    match doc.scroll_animation {
-        ScrollAnimationState::Fling(fling) => Some(fling),
+    match &doc.scroll_animation {
+        ScrollAnimationState::Fling(fling) => Some(fling.clone()),
         _ => None,
     }
 }

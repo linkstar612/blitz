@@ -271,8 +271,8 @@ fn a_press_on_the_track_pages_the_scroller_toward_it() {
     press(&mut doc, 293.0, 80.0);
     assert_eq!(
         doc.get_node(list).unwrap().scroll_offset().y,
-        87.5,
-        "one press below the thumb pages down 87.5% of the 100 px port"
+        88.0,
+        "one press below the thumb pages down 87.5% of the 100 px port, to a whole device pixel"
     );
     assert_eq!(
         doc.drag_mode,

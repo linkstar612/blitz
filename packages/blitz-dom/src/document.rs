@@ -3476,6 +3476,14 @@ impl BaseDocument {
         let Some(node) = self.nodes.get_mut(node_id) else {
             return;
         };
+        // A finger that pans comes through here on every move, whatever has the
+        // focus: only a text input is taken for writing (polyvox R-PMQ.34).
+        if !node
+            .element_data()
+            .is_some_and(|el| el.text_input_data().is_some())
+        {
+            return;
+        }
 
         let content_box_width = node.final_layout().content_box_width();
         let content_box_height = node.final_layout().content_box_height();

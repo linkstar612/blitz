@@ -409,7 +409,7 @@ fn what_is_behind_is_painted_once() {
     let page = pages.iter().find(|p| p.name == "a sky behind glass");
     let mut surface = Buffer::default();
     let mut open = Open::new(&page.expect("the page").html, 3.0);
-    let mut scroll = |surface: &mut Buffer, open: &mut Open| {
+    let scroll = |surface: &mut Buffer, open: &mut Open| {
         open.scroll(open.scroller, 0.0, 9.0);
         open.frame(surface).0.unwrap()
     };
