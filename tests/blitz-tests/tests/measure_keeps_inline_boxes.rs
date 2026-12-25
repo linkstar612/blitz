@@ -10,10 +10,10 @@
 //! joined the list. The same measure said a wrapped line was one row tall, so
 //! its second row ran over what followed.
 //!
-//! The nesting below is the list's own: column flex boxes three deep, so the
-//! height the lines are measured in changes with the cards around them while
-//! their own size does not. That is what splits the measure (a cache miss) from
-//! the layout (a cache hit).
+//! The page below is Study's own around its list, and what changes in that list
+//! shows the wrong row count. The pile takes a row that grows around a line: the
+//! row's new height is a question the cache has no answer to, so the line is
+//! measured, while its own size stays, so its layout comes from the cache.
 
 use blitz_dom::DocumentConfig;
 use blitz_html::{HtmlDocument, HtmlProvider};
@@ -23,12 +23,19 @@ use std::sync::Arc;
 
 const CSS: &str = "
     html, body { margin: 0; font: 17px/24px sans-serif; }
-    .panel { display: flex; flex-direction: column; gap: 12px; }
-    .card { display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; padding: 14px; }
+    .shell { display: flex; flex-direction: column; height: 600px; }
+    .scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; box-sizing: border-box; padding: 20px 24px 28px; }
+    .today { display: flex; flex-direction: column; box-sizing: border-box; max-width: 860px; margin: 0 auto; }
+    .grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+    .main { flex: 1000 1 380px; min-width: 0; display: flex; flex-direction: column; }
+    .side { flex: 1 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+    .card { box-sizing: border-box; padding: 20px; margin-bottom: 16px; }
     .list { display: flex; flex-direction: column; gap: 8px; }
     .row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; }
     .text { flex: 1 1 0%; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
     .line { overflow-wrap: anywhere; }
+    .beside { flex: 1 1 0%; min-width: 0; display: flex; }
+    .beside > .line { flex: 1 1 0%; min-width: 0; }
     .rb { display: inline-flex; flex-direction: column; align-items: center; vertical-align: bottom; }
     .rt { display: block; font-size: 12px; line-height: 1.3; white-space: nowrap; }
     .base { display: block; line-height: 1.15; }
@@ -62,13 +69,21 @@ fn row(id: &str) -> String {
     )
 }
 
+/// Study's page around one card: a scrolled body, two columns in a wrapping
+/// row, and the card a block at the end of the first.
+fn study(width: u32, card: &str) -> String {
+    format!(
+        r#"<html><head><style>{CSS}</style></head><body><div class="shell" style="width:{width}px"><div class="scroll"><div class="today"><div class="grid"><div class="main"><div class="card">Speak now</div><div class="card">{card}</div></div><div class="side"><div class="card">Words</div></div></div></div></div></div></body></html>"#
+    )
+}
+
 fn list(width: u32) -> HtmlDocument {
-    let html = format!(
-        r#"<html><head><style>{CSS}</style></head><body><div class="panel" style="width:{width}px"><div class="card"><div class="en" id="above">Heard just now</div><div class="list"><div id="newer"></div>{}{}</div></div></div></body></html>"#,
+    let card = format!(
+        r#"<div class="en" id="above">Heard just now</div><div class="list"><div id="newer"></div>{}{}</div>"#,
         row("a"),
         row("b")
     );
-    resolved(&html)
+    resolved(&study(width, &card))
 }
 
 fn resolved(html: &str) -> HtmlDocument {
@@ -216,6 +231,28 @@ fn a_note_above_the_list_growing_leaves_the_columns_in_place() {
     }
 }
 
+/// A note beside the line grows, and with it the row they share.
+#[test]
+fn a_row_growing_around_a_line_leaves_its_columns_in_place() {
+    for width in WIDTHS {
+        let card = format!(
+            r#"<div class="list"><div class="row"><div class="beside"><div class="line" id="a">{}</div></div><div class="en" id="aside" style="width:90px; flex:none">Hm.</div></div></div>"#,
+            line()
+        );
+        let mut doc = resolved(&study(width, &card));
+        assert_apart(&doc, "#a", "first layout");
+        let before = columns(&doc, "#a");
+        for n in 1..=3 {
+            let aside = id(&doc, "#aside");
+            let note = "More.<br>".repeat(16 * n);
+            doc.mutate().set_inner_html(aside, &note);
+            doc.resolve_at_frame_time();
+            assert_apart(&doc, "#a", "after the note beside it grew");
+        }
+        assert_in_place(&doc, "#a", &before, width);
+    }
+}
+
 /// The text around the boxes is painted from the line's own items, which the box
 /// sizes place. A measure puts those back too.
 #[test]
@@ -228,11 +265,11 @@ fn the_text_around_the_boxes_stays_where_it_was_painted() {
             .expect("an inline root");
         text.layout.lines().map(|l| l.metrics().advance).collect()
     };
-    let html = format!(
-        r#"<html><head><style>{CSS}</style></head><body><div class="panel" style="width:700px"><div class="card"><div class="en" id="above"></div><div class="list"><div class="row"><div class="text"><div class="line" id="mixed">before {} after</div></div><div class="play"></div></div></div></div></div></body></html>"#,
+    let card = format!(
+        r#"<div class="en" id="above"></div><div class="list"><div class="row"><div class="text"><div class="line" id="mixed">before {} after</div></div><div class="play"></div></div></div>"#,
         line()
     );
-    let mut doc = resolved(&html);
+    let mut doc = resolved(&study(700, &card));
     let before = advances(&doc);
     let boxes: f32 = columns(&doc, "#mixed").iter().map(|c| c.2 - c.0).sum();
     assert!(

@@ -228,15 +228,15 @@ pub(crate) fn handle_dom_event(
         return;
     }
 
-    // Handle event forwarding for custom widget. Asked for by shared reference
-    // first: a scrolled frame dispatches a `scroll` event through here, and a
-    // mutable one counts as a content write (polyvox R-PMQ.34).
+    // Handle event forwarding for custom widget. By shared reference first: a
+    // mutable one counts as a content write, and with one per event no frame
+    // of a wheel or a finger could move its picture (polyvox R-PMQ.34).
     #[cfg(feature = "custom-widget")]
-    let is_custom_widget = node
+    let is_widget = node
         .element_data()
         .is_some_and(|el| el.custom_widget_data().is_some());
     #[cfg(feature = "custom-widget")]
-    if is_custom_widget
+    if is_widget
         && let Some(widget_data) = node
             .element_data_mut()
             .and_then(|el| el.custom_widget_data_mut())

@@ -94,8 +94,6 @@ pub struct ScrollCopy {
     last: Option<Painted>,
     last_scroll: Option<Instant>,
     port: Option<KnownPort>,
-    /// Where the scroller's own scrollbar was drawn last.
-    bar: Option<(NodeId, PxRect)>,
     /// What is on the surface that a move would not reproduce
     /// ([`Settled::unsettled`]), where it is now.
     unsettled: Vec<PxRect>,
@@ -353,7 +351,6 @@ impl ScrollCopy {
         moved: &[(NodeId, Vec2)],
     ) -> Result<Plan, Refusal> {
         // First what the page is, which decides whether its frames are worth keeping.
-        let bar_was = self.bar.take();
         let &[(target, by)] = moved else {
             self.port = None;
             return Err(Refusal::Scrollers);
@@ -363,10 +360,6 @@ impl ScrollCopy {
             return Err(Refusal::Animation);
         }
         let port = self.port(painter, now, target)?;
-        let bar = painter
-            .scrollbar_bounds(target, port.transform)
-            .map(outward);
-        self.bar = bar.map(|r| (target, r));
 
         // Then whether the last picture still stands.
         let last = self
@@ -376,6 +369,17 @@ impl ScrollCopy {
             .filter(|last| last.split == port.see_through.then_some(target))
             .ok_or(Refusal::NoFrame)?;
         same_but_scrolled(last, now, target)?;
+
+        // Its bar, where it is now and where the last frame has it. Told from that frame
+        // and not from the last scroll, which may have been another scroller's.
+        let bar = painter.scrollbar_bounds(target, port.transform);
+        let bars = &last.state.bars;
+        let bar_was = bars.shown.iter().find(|(id, _)| *id == target);
+        let bar_was = bar_was.and_then(|_| {
+            let at = painter.dom.get_node(target)?.scroll_offset();
+            let was = Point::new(at.x - by.x, at.y - by.y);
+            painter.scrollbar_bounds_at(target, port.transform, was, bars.dragged)
+        });
 
         let by = by * painter.scale;
         let dy = on_whole_pixel(by.y);
@@ -426,11 +430,11 @@ impl ScrollCopy {
             again(over);
             again(shifted(over, -dy));
         }
-        if let Some((_, was)) = bar_was.filter(|(id, _)| *id == target) {
-            again(shifted(was, -dy));
+        if let Some(was) = bar_was {
+            again(shifted(outward(was), -dy));
         }
         if let Some(bar) = bar {
-            again(bar);
+            again(outward(bar));
         }
         // What a move does not reproduce sits where the move put it.
         for r in &mut self.unsettled {
@@ -716,21 +720,20 @@ impl<'p, 'dom, 'a> Survey<'p, 'dom, 'a> {
         // A row the content only partly covers is painted again, never moved,
         // and `own_ink` holds a pixel more than the box paints.
         let moves = whole_rows(content);
-        let mut see_through = false;
-        for (id, at, ink) in &self.behind {
+        let shows = |(id, at, ink): &(NodeId, Affine, Rect)| {
             let node = &self.painter.dom.tree()[*id];
             let ink = outward(ink.inflate(-1.0, -1.0));
-            if ink.intersect(&moves).is_empty() || self.painter.is_bare(node) {
-                continue;
-            }
-            if !(self.painter.is_plain(node) && holds(&self.painter.padding_box_path(node), *at)) {
-                see_through = true;
-                break;
-            }
-        }
-        // The scroller's own background lies under its content too.
+            !ink.intersect(&moves).is_empty()
+                && !self.painter.is_bare(node)
+                && !(self.painter.is_plain(node)
+                    && holds(&self.painter.padding_box_path(node), *at))
+        };
+        // The scroller's own background lies under its content too. An opaque one
+        // hides the rest: a list right under a line of text, whose ink may hang
+        // into the first row, is no list over two colors.
         let node = &self.painter.dom.tree()[self.target];
-        see_through |= !self.painter.is_plain_backdrop(node);
+        let see_through = !self.painter.is_plain_backdrop(node)
+            || (!self.painter.is_opaque(node) && self.behind.iter().any(shows));
         if see_through && self.painter.blends_inside(node) {
             return Err(Refusal::Effect);
         }

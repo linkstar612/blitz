@@ -406,8 +406,11 @@ pub(crate) fn handle_pointermove(
         return changed;
     }
 
-    let node = &mut doc.nodes[target];
-    let Some(el) = node.data.downcast_element_mut() else {
+    // By shared reference until something is written: a mutable one counts as a
+    // content write, and a pointer that only moves writes nothing (polyvox
+    // R-PMQ.34).
+    let node = &doc.nodes[target];
+    let Some(el) = node.data.downcast_element() else {
         // Handle text selection extension for non-element nodes
         if buttons != MouseEventButtons::None
             && doc.drag_mode == DragMode::Selecting
@@ -424,10 +427,17 @@ pub(crate) fn handle_pointermove(
     }
 
     let final_layout = el.layout_data().final_layout;
-    if let SpecialElementData::TextInput(ref mut text_input_data) = el.special_data {
+    if matches!(el.special_data, SpecialElementData::TextInput(_)) {
         if buttons == MouseEventButtons::None {
             return changed;
         }
+        let Some(text_input_data) = doc.nodes[target]
+            .data
+            .downcast_element_mut()
+            .and_then(|el| el.text_input_data_mut())
+        else {
+            return changed;
+        };
 
         let content_box_offset = taffy::Point {
             x: final_layout.padding.left + final_layout.border.left,

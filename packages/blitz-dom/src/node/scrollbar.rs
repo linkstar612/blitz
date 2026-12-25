@@ -201,6 +201,16 @@ impl Node {
     /// (unscaled) CSS px relative to the node's border-box origin. `None`
     /// if there is no scrollable overflow in that axis.
     pub fn scrollbar_thumb(&self, axis: AbsoluteAxis) -> Option<KurboRect> {
+        let at = self.scroll_offset();
+        self.scrollbar_thumb_at(axis, kurbo::Point::new(at.x, at.y))
+    }
+
+    /// [`Self::scrollbar_thumb`] with the content scrolled to `offset`.
+    pub fn scrollbar_thumb_at(
+        &self,
+        axis: AbsoluteAxis,
+        offset: kurbo::Point,
+    ) -> Option<KurboRect> {
         // Matches Chromium's overlay thumb in its interactive state.
         const THUMB_THICKNESS: f64 = 10.0;
         const THIN_THUMB_THICKNESS: f64 = 6.0;
@@ -228,8 +238,8 @@ impl Node {
 
         let port = self.scrollport();
         let (viewport_len, scroll_offset) = match axis {
-            AbsoluteAxis::Horizontal => (port.width(), self.scroll_offset().x),
-            AbsoluteAxis::Vertical => (port.height(), self.scroll_offset().y),
+            AbsoluteAxis::Horizontal => (port.width(), offset.x),
+            AbsoluteAxis::Vertical => (port.height(), offset.y),
         };
         let thumb_len = (viewport_len * viewport_len / (viewport_len + scroll_extent))
             .max(if lane.is_some() {
