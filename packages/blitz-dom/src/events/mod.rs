@@ -152,11 +152,18 @@ pub(crate) fn handle_dom_event<F: FnMut(DomEvent)>(
         return;
     }
 
-    // Handle event forwarding for custom widget
+    // Handle event forwarding for custom widget. By shared reference first: a
+    // mutable one counts as a content write, and with one per event no frame
+    // of a wheel or a finger could move its picture (polyvox R-PMQ.34).
     #[cfg(feature = "custom-widget")]
-    if let Some(widget_data) = node
-        .element_data_mut()
-        .and_then(|el| el.custom_widget_data_mut())
+    let is_widget = node
+        .element_data()
+        .is_some_and(|el| el.custom_widget_data().is_some());
+    #[cfg(feature = "custom-widget")]
+    if is_widget
+        && let Some(widget_data) = node
+            .element_data_mut()
+            .and_then(|el| el.custom_widget_data_mut())
     {
         let set_focus = matches!(
             &event.data,

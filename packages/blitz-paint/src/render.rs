@@ -1005,7 +1005,7 @@ impl ElementCx<'_, '_> {
 
             let this = ScrollbarRef { node_id, axis };
             let is_active = drag_target == Some(this);
-            let rect = self.context.thumb_under_drag(this, rect);
+            let rect = self.context.thumb_under_drag(this, drag_target, rect);
             let is_hovered = hovered_thumb == Some(this);
             let color = match custom_thumb {
                 Some(base) if is_active => crate::color::blend_for_contrast(base, ACTIVE_CONTRAST),

@@ -1346,9 +1346,14 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
     ) {
         if let Some(el) = node.as_element() {
             blitz_traits::frame_trace::count(blitz_traits::frame_trace::Count::Restyled, 1);
-            crate::paint_changes::note_restyle();
             // let mut data = el.mutate_data().unwrap();
             let mut data = unsafe { el.ensure_data() };
+            // An element the walk only passes through keeps the style it has:
+            // one the pointer entered or left with no rule that asks, or one
+            // above it (polyvox R-PMQ.34).
+            if data.restyle_kind(&self.context).is_some() {
+                crate::paint_changes::note_restyle();
+            }
             recalc_style_at(self, context, el, &mut data, note_child);
 
             sync_pseudo_element_styles(el, &data, &self.nodes_needing_style_image_flush);
