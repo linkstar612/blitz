@@ -679,7 +679,12 @@ fn a_tall_widget_paints_only_the_lines_that_came_in() {
                     By::Widget => by.set(20.0),
                 }
                 let (verdict, shown, whole) = open.frame(&mut surface);
-                assert_same(&shown, whole, open.at.width);
+                let whole = whole.expect("no scrollbar fades here");
+                let off = scroll_pages::difference(&shown, &whole, open.at.width);
+                // A page painted as two pictures rounds each soft edge once more.
+                let allowed = 1 + splits as u8;
+                let near = off.is_none_or(|(_, most, _)| most <= allowed);
+                assert!(near, "{told}, step {step}: {off:?}");
                 if matches!(verdict, Some(Verdict::Copied { .. })) {
                     moved += 1;
                     // The strip is 20 px high, and a font's box is a line or two.
