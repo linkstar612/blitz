@@ -72,6 +72,9 @@ mod tree;
 
 mod url;
 
+#[cfg(feature = "custom-widget")]
+mod widget_scroll;
+
 pub use cssom::{CssRuleInfo, CssomError};
 pub use resolved_style::{
     css_property_is_supported, parse_transform_matrix, resolved_style_property_names,
@@ -90,6 +93,8 @@ pub use crate::layout::paint_tree::{HoistedPaintChild, StackingContext, hoisted_
 pub use crate::layout::replaced::IntrinsicSizes;
 #[cfg(feature = "custom-widget")]
 pub use crate::node::Widget;
+#[cfg(feature = "custom-widget")]
+pub use crate::widget_scroll::WidgetScroll;
 /// The cursor type `get_cursor` and a custom widget's `cursor` answer with.
 pub use cursor_icon::CursorIcon;
 pub use parley_web::{full_size_kana, full_width};

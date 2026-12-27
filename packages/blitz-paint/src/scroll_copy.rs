@@ -551,7 +551,6 @@ fn widgets_in_view(doc: &BaseDocument, placement: Placement) -> Vec<(NodeId, Opt
                 .get_node(id)
                 .and_then(|node| node.element_data())
                 .and_then(|el| el.custom_widget_data())
-                .filter(|data| !data.widget.requires_redraw())
                 .and_then(|data| data.widget.paint_revision());
             (id, revision)
         })

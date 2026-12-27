@@ -111,6 +111,8 @@ impl BaseDocument {
         // polyvox R-OMS.40: pick each scrolled element's anchor from the
         // previous frame's box tree and layout, before either changes.
         let scroll_anchors = self.select_scroll_anchors();
+        #[cfg(feature = "custom-widget")]
+        let widget_scrolls = self.widget_scrolls();
 
         // we need to resolve stylist first since it will need to drive our layout bits
         self.resolve_stylist(current_time_for_animations);
@@ -155,6 +157,8 @@ impl BaseDocument {
         self.nodes.bump_geometry_generation();
 
         self.apply_scroll_anchors(scroll_anchors);
+        #[cfg(feature = "custom-widget")]
+        self.apply_widget_scrolls(widget_scrolls);
         self.clamp_scroll_offsets();
 
         // Resolve transforms

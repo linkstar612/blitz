@@ -646,7 +646,7 @@ impl BaseDocument {
         }
     }
 
-    fn queue_scroll_event(&mut self, target: ScrollTarget, timestamp: Timestamp) {
+    pub(crate) fn queue_scroll_event(&mut self, target: ScrollTarget, timestamp: Timestamp) {
         match target {
             ScrollTarget::Viewport => {
                 if let Some(root_id) = self.try_root_element().map(|root| root.id)

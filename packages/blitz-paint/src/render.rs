@@ -1684,8 +1684,7 @@ impl ElementCx<'_, '_> {
                 });
             }
 
-            // TODO: eliminate clone
-            scene.append_scene(widget.scene.clone(), transform);
+            crate::widget_picture::replay(&widget.picture, scene, transform, self.clip);
         }
     }
 

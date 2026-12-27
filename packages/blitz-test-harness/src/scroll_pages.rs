@@ -266,6 +266,8 @@ pub struct Report {
     /// Frames that differ from a whole paint: frame, pixels, largest channel
     /// difference, first pixel.
     pub wrong: Vec<(usize, usize, u8, (usize, usize))>,
+    /// The largest channel difference in any frame, an allowed one too.
+    pub most: u8,
     /// How much brighter all channels of the compared frames are than a whole
     /// paint's, on average: what the eye would see when a scroll starts.
     pub brighter: f64,
@@ -379,10 +381,11 @@ pub fn run(surface: &mut impl Surface, page: &Page, scale: f32) -> Report {
         let Some(whole) = whole else { continue };
         report.compared += 1;
         report.brighter += brighter(&shown, &whole);
-        if let Some((n, most, first)) = difference(&shown, &whole, width)
-            && most > page.off_by
-        {
-            report.wrong.push((report.frames, n, most, first));
+        if let Some((n, most, first)) = difference(&shown, &whole, width) {
+            report.most = report.most.max(most);
+            if most > page.off_by {
+                report.wrong.push((report.frames, n, most, first));
+            }
         }
     }
     report.brighter /= report.compared.max(1) as f64;
@@ -402,23 +405,25 @@ fn brighter(shown: &[u8], whole: &[u8]) -> f64 {
 /// Run every page at every scale and print one line per run. Returns what is wrong.
 pub fn run_all(surface: &mut impl Surface) -> Vec<String> {
     let mut wrong = Vec::new();
-    let (mut frames, mut moved) = (0, 0);
+    let (mut frames, mut moved, mut most) = (0, 0, 0);
     for page in pages() {
         for scale in SCALES {
             let r = run(surface, &page, scale);
             eprintln!(
-                "[scroll-copy] {} x{scale}: {} of {} frames moved, {} compared, {:.1}% painted, {:+.3} brighter, refused {:?}, wrong {:?}",
+                "[scroll-copy] {} x{scale}: {} of {} frames moved, {} compared, {:.1}% painted, {} off at most, {:+.3} brighter, refused {:?}, wrong {:?}",
                 page.name,
                 r.moved,
                 r.frames,
                 r.compared,
                 100.0 * r.painted as f64 / r.whole.max(1) as f64,
+                r.most,
                 r.brighter,
                 r.refused,
                 r.wrong,
             );
             frames += r.compared;
             moved += r.moved;
+            most = most.max(r.most);
             if !r.wrong.is_empty() {
                 wrong.push(format!("{} x{scale} differs: {:?}", page.name, r.wrong));
             }
@@ -431,7 +436,7 @@ pub fn run_all(surface: &mut impl Surface) -> Vec<String> {
         }
     }
     eprintln!(
-        "[scroll-copy] equality: {frames} frames compared with a whole paint, {moved} of them moved, {} runs wrong",
+        "[scroll-copy] equality: {frames} frames compared with a whole paint, {moved} of them moved, {most} of 255 off at most, {} runs wrong",
         wrong.len()
     );
     wrong

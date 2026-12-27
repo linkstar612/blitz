@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::sync::Arc;
 
 use anyrender::ResourceId;
 use blitz_traits::events::UiEvent;
@@ -11,6 +12,7 @@ pub use anyrender::{RenderContext, Scene};
 
 use crate::BaseDocument;
 use crate::layout::replaced::IntrinsicSizes;
+use crate::widget_scroll::WidgetScroll;
 
 impl BaseDocument {
     pub fn can_create_surfaces(&mut self, render_context: &mut dyn RenderContext) {
@@ -137,9 +139,45 @@ pub trait Widget {
     /// A number that changes whenever the next [`Self::paint`] would draw
     /// something other than the last one did. `None` (the default): not known,
     /// so a page that shows this widget is painted whole when it scrolls. A
-    /// widget that answers can be moved with the page (polyvox R-PMQ.34).
+    /// widget that answers can be moved with the page, also while it
+    /// [`Self::requires_redraw`] (polyvox R-PMQ.34).
     fn paint_revision(&self) -> Option<u64> {
         None
+    }
+
+    /// Whether the last [`Self::paint`] returned an empty scene because it
+    /// would have recorded the one before it again. The painter then shows that
+    /// one. Only together with an unchanged [`Self::paint_revision`].
+    ///
+    /// A widget several screens tall in a scroller is asked on every frame of a
+    /// scroll, and recording the same commands each time costs more than the
+    /// strip they are for (polyvox R-POM.11).
+    fn repeats_last_paint(&self) -> bool {
+        false
+    }
+
+    /// Where the scroller around this widget shows its content (its padding
+    /// box), told before each [`Self::paint`]: CSS px from the corner of the
+    /// widget's own content, not cut to the widget. `None`: nothing but the
+    /// window scrolls it (polyvox R-POM.11).
+    fn set_scrollport(&mut self, port: Option<kurbo::Rect>) {
+        let _ = port;
+    }
+
+    /// What the scroller around this widget does with the layout that is about
+    /// to run. Asked once before each, and done in the frame that shows it: a
+    /// list whose older lines come in above the reader answers how much taller
+    /// it got (polyvox R-POM.11).
+    fn scroll_with_layout(&mut self) -> Option<WidgetScroll> {
+        None
+    }
+
+    /// Whether fingers belong to the page and not to this widget. A drag that
+    /// starts on it then pans the scroller around it and a tap is a click on
+    /// it, as on any other element, and no touch reaches
+    /// [`Self::handle_event`]. Mouse, pen and keys still do (polyvox R-POM.11).
+    fn leaves_fingers_to_the_page(&self) -> bool {
+        false
     }
 
     /// Handle input events (mouse, keyboard, etc)
@@ -216,9 +254,20 @@ pub enum CustomWidgetStatus {
     PendingRemoval,
 }
 
+/// What a widget recorded, and where each command draws (polyvox R-POM.11).
+pub struct WidgetPicture {
+    pub scene: Scene,
+    /// One per command, in device pixels from the widget's origin. `None` for a
+    /// command that is replayed wherever it draws, such as a layer.
+    pub bounds: Vec<Option<kurbo::Rect>>,
+}
+
 pub struct CustomWidgetData {
     /// The custom widget
     pub widget: Box<dyn Widget>,
+    /// The picture of its last paint that recorded one, for a widget that says
+    /// when its picture changes.
+    pub picture: Option<Arc<WidgetPicture>>,
     /// The custom widget's status
     pub status: CustomWidgetStatus,
     /// The IDs of active resources
@@ -230,6 +279,7 @@ impl CustomWidgetData {
     pub(crate) fn new(widget: Box<dyn Widget>) -> Self {
         Self {
             widget,
+            picture: None,
             status: CustomWidgetStatus::Suspended,
             active_resource_ids: Vec::new(),
         }

@@ -129,6 +129,7 @@ mod transform_viewport_scale;
 mod ua_stylesheet_order;
 mod wheel_axis_lock;
 mod whitespace_modes;
+mod widget_scroll;
 
 #[test]
 fn all_test_files_are_included() {

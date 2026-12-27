@@ -16,10 +16,12 @@ mod settled;
 mod sizing;
 mod text;
 mod text_decorations;
+#[cfg(feature = "custom-widget")]
+mod widget_picture;
 
 use std::collections::HashMap;
 
-use anyrender::{PaintScene, Scene};
+use anyrender::PaintScene;
 use blitz_dom::{BaseDocument, NodeId, util::Color};
 
 pub use scroll_copy::{HookedFrame, KeptFrame, Placement, ScrollCopy};
@@ -35,10 +37,11 @@ const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
 
 /// A custom widget's scene plus the sub-pixel remainder of its device origin
 /// that the widget was told to fold into its own content (polyvox R-OIP.1).
-/// `draw_custom_widget` places `scene` at a whole device pixel derived from
+/// `draw_custom_widget` places its scene at a whole device pixel derived from
 /// `fraction`, so a texture the widget returns is composited texel for texel.
 pub(crate) struct CustomWidgetPaint {
-    pub(crate) scene: Scene,
+    #[cfg(feature = "custom-widget")]
+    pub(crate) picture: std::sync::Arc<blitz_dom::node::WidgetPicture>,
     pub(crate) fraction: (f64, f64),
 }
 
@@ -204,6 +207,7 @@ fn process_custom_widget_node(
         split_device_origin(origin_y).1,
     );
 
+    let scrollport = doc.scrollport_from(node_id);
     let node = doc.get_node_mut(node_id)?;
     let width = widget_texture_extent(
         f64::from(node.final_layout().size.width) * scale,
@@ -235,14 +239,22 @@ fn process_custom_widget_node(
     widget_data
         .widget
         .set_device_origin_fraction(fraction.0, fraction.1);
+    widget_data.widget.set_scrollport(scrollport);
     let widget_scene = widget_data
         .widget
         .paint(&mut render_ctx, &style, width, height, scale);
 
-    Some(CustomWidgetPaint {
-        scene: widget_scene,
-        fraction,
-    })
+    // polyvox R-POM.11: the picture outlives the frame when the widget says
+    // which frames it changes in.
+    let kept = widget_data.picture.take();
+    let picture = kept
+        .filter(|_| widget_data.widget.repeats_last_paint())
+        .unwrap_or_else(|| widget_picture::record(widget_scene));
+    if widget_data.widget.paint_revision().is_some() {
+        widget_data.picture = Some(picture.clone());
+    }
+
+    Some(CustomWidgetPaint { picture, fraction })
 }
 
 #[cfg(all(test, feature = "custom-widget"))]

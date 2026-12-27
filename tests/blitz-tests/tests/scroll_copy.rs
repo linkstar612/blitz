@@ -11,6 +11,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use anyrender::recording::RenderCommand;
 use anyrender::{
     AntiAliasing, BoxShadowKind, Filter, Glyph, GlyphPixelSnap, ImageRenderer as _, MaskMode,
     NonUniformRoundedRect, NormalizedCoord, PaintRef, PaintScene, RenderContext, Scene,
@@ -19,6 +20,7 @@ use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::BaseDocument;
 use blitz_paint::{KeptFrame, Placement, ScrollCopy, paint_scene};
 use blitz_test_harness::scroll_pages::{self, Open, Surface};
+use blitz_test_harness::{Harness, HarnessOptions};
 use blitz_traits::scroll_copy::{Frame, Move, PxRect, Refusal, Verdict};
 use kurbo::{Affine, Shape, Stroke, Vec2};
 use peniko::{BlendMode, Color, Fill, FontData, StyleRef};
@@ -166,6 +168,8 @@ struct Buffer {
     frames: u64,
     /// Whole frames painted as two pictures.
     splits: usize,
+    /// Runs of text in the last frame.
+    runs: usize,
 }
 
 struct Kept {
@@ -287,6 +291,9 @@ impl Surface for Buffer {
             frame, keep, moved, ..
         } = slot;
         let split = parts.split.get();
+        let is_text = |c: &&RenderCommand| matches!(c, RenderCommand::GlyphRun(_));
+        let commands = parts.scenes.iter().flat_map(|s| &s.commands);
+        self.runs = commands.filter(is_text).count();
         let [first, second] = parts.scenes;
         let first = self.draw(first, size);
         let (behind, front) = match moved {
@@ -514,6 +521,190 @@ fn a_widget_moves_only_while_it_says_nothing_changed() {
         }
         assert_eq!(changed, Verdict::Refused(Refusal::Widget));
         assert!(matches!(gone, Verdict::Copied { .. }), "{gone:?}");
+    }
+}
+
+/// A list of lines drawn by one widget, many screens tall. What it draws was
+/// recorded from a page of text.
+struct Lines {
+    picture: Scene,
+    recorded: bool,
+    repeats: bool,
+    /// How often it handed its picture over, and the events that came to it.
+    handed: Rc<Cell<u32>>,
+    events: Rc<Cell<u32>>,
+    /// How far it scrolls its list with the next frame, asking for frames all
+    /// the while.
+    by: Option<Rc<Cell<f64>>>,
+}
+
+impl blitz_dom::Widget for Lines {
+    fn requires_redraw(&self) -> bool {
+        self.by.is_some()
+    }
+
+    fn scroll_with_layout(&mut self) -> Option<blitz_dom::WidgetScroll> {
+        self.by
+            .as_ref()
+            .map(|by| blitz_dom::WidgetScroll::By(by.take()))
+    }
+
+    fn paint_revision(&self) -> Option<u64> {
+        Some(1)
+    }
+
+    fn repeats_last_paint(&self) -> bool {
+        self.repeats
+    }
+
+    fn leaves_fingers_to_the_page(&self) -> bool {
+        true
+    }
+
+    fn handle_event(&mut self, _: &blitz_traits::events::UiEvent) {
+        self.events.set(self.events.get() + 1);
+    }
+
+    fn paint(
+        &mut self,
+        _: &mut dyn anyrender::RenderContext,
+        _: &blitz_dom::node::ComputedStyles,
+        _: u32,
+        _: u32,
+        _: f64,
+    ) -> Scene {
+        self.repeats = self.recorded;
+        if self.repeats {
+            return Scene::new();
+        }
+        self.recorded = true;
+        self.handed.set(self.handed.get() + 1);
+        self.picture.clone()
+    }
+}
+
+const LINES: u32 = 100;
+const LINE_H: u32 = 30;
+
+/// A log of 100 lines, their words in one widget over their cards, and the
+/// picture that widget draws.
+fn log_of_lines(behind: &str, scale: f32) -> (String, Scene) {
+    let height = LINES * LINE_H;
+    let lines: String = (0..LINES)
+        .map(|i| format!("<div class='t'>Line {i} of the log</div>"))
+        .collect();
+    let words = format!(
+        "<!doctype html><style>html, body {{ margin: 0; color: #eee }}
+         .t {{ height: {LINE_H}px; padding: 6px 12px; box-sizing: border-box; font-size: 14px }}
+         </style>{lines}"
+    );
+    let px = |css: u32| (css as f32 * scale).round() as u32;
+    let (w, h) = (px(scroll_pages::WINDOW.0), px(height));
+    let options = HarnessOptions {
+        width: w,
+        height: h,
+        scale,
+        ..Default::default()
+    };
+    let mut page = Harness::from_html_with(&words, options);
+    page.pump();
+    let mut picture = Scene::new();
+    paint_scene(&mut picture, &mut page.base_mut(), scale.into(), w, h, 0, 0);
+
+    let cards: String = (0..LINES)
+        .map(|i| format!("<div class='c' style='top:{}px'></div>", i * LINE_H + 2))
+        .collect();
+    let html = format!(
+        "<!doctype html><style>
+         html, body {{ margin: 0; height: 100% }}
+         body {{ background: {behind} }}
+         #s {{ height: 320px; overflow-y: auto }}
+         #all {{ position: relative; z-index: 0; height: {height}px }}
+         .c {{ position: absolute; left: 6px; right: 6px; height: 26px; border-radius: 6px;
+               background: #1c2433 }}
+         #w {{ position: absolute; top: 0; left: 0; width: 240px; height: {height}px }}
+         </style>
+         <div id='s'><div id='all'>{cards}<object id='w'></object></div></div>"
+    );
+    (html, picture)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum By {
+    Wheel,
+    Finger,
+    Widget,
+}
+
+/// polyvox R-POM.11: the widget hands its picture over once, and a frame that
+/// scrolled replays only the lines that came in, whoever scrolled: a finger on
+/// the widget, or the widget itself on the way to its newest line.
+#[test]
+fn a_tall_widget_paints_only_the_lines_that_came_in() {
+    let _alone = alone();
+    for (behind, splits) in [("#101418", 0), ("linear-gradient(#20406a, #0a1420)", 1)] {
+        for way in [By::Wheel, By::Finger, By::Widget] {
+            let told = format!("{behind}, {way:?}");
+            let (html, picture) = log_of_lines(behind, 3.0);
+            let mut surface = Buffer::default();
+            let mut open = Open::new(&html, 3.0);
+            let widget = open.harness.base().query_selector("#w").unwrap().unwrap();
+            let (handed, events) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+            let by = Rc::new(Cell::new(0.0));
+            open.harness.base_mut().set_custom_widget(
+                widget,
+                Box::new(Lines {
+                    picture,
+                    recorded: false,
+                    repeats: false,
+                    handed: handed.clone(),
+                    events: events.clone(),
+                    by: (way == By::Widget).then(|| by.clone()),
+                }),
+            );
+            if way == By::Finger {
+                open.harness.touch_down(1, 120.0, 300.0);
+            }
+            open.frame(&mut surface);
+            assert!(surface.runs >= 10, "{told}: the lines on screen are drawn");
+            assert!(surface.runs <= 20, "{told}: {} runs", surface.runs);
+            let mut moved = 0;
+            for step in 1..=12 {
+                match way {
+                    By::Wheel => open.scroll(open.scroller, 0.0, 20.0),
+                    By::Finger => {
+                        let y = 300.0 - 20.0 * step as f32;
+                        open.harness.touch_move(1, 120.0, y);
+                    }
+                    By::Widget => by.set(20.0),
+                }
+                let (verdict, shown, whole) = open.frame(&mut surface);
+                assert_same(&shown, whole, open.at.width);
+                if matches!(verdict, Some(Verdict::Copied { .. })) {
+                    moved += 1;
+                    // The strip is 20 px high, and a font's box is a line or two.
+                    assert!(surface.runs <= 7, "{told}: {} runs", surface.runs);
+                }
+            }
+            let scroller = open.scroller;
+            let at = open
+                .harness
+                .base()
+                .get_node(scroller)
+                .unwrap()
+                .scroll_offset()
+                .y;
+            // A finger moves 8 px before it is a drag.
+            let to = if way == By::Finger { 232.0 } else { 240.0 };
+            assert!((at - to).abs() < 1.0, "{told}: at {at}");
+            assert!(moved >= 10, "{told}: {moved} of 12 moved");
+            assert_eq!(handed.get(), 1, "{told}: the picture is handed over once");
+            assert_eq!(events.get(), 0, "{told}: no finger reaches the widget");
+            assert_eq!(surface.splits, splits, "{told}");
+            open.harness.move_mouse_to(60.0, 60.0);
+            let mouse = way != By::Finger;
+            assert_eq!(events.get() > 0, mouse, "{told}: a mouse still does");
+        }
     }
 }
 

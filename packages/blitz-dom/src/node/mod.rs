@@ -20,7 +20,7 @@ pub use attributes::{Attribute, Attributes};
 #[cfg(feature = "custom-widget")]
 pub use custom_widget::{
     ComputedStyles, CustomWidgetData, CustomWidgetStatus, ProxyRenderContext, Widget,
-    snapped_widget_translation, split_device_origin,
+    WidgetPicture, snapped_widget_translation, split_device_origin,
 };
 pub(crate) use element::parse_classes;
 pub use element::{

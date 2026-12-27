@@ -153,6 +153,19 @@ fn map_dom_event_to_ui_event(
     Some(UiEvent::new(data, event.timestamp))
 }
 
+/// Whether a finger made this event.
+#[cfg(feature = "custom-widget")]
+fn is_finger(event: &DomEventData) -> bool {
+    match event {
+        DomEventData::PointerDown(e)
+        | DomEventData::PointerMove(e)
+        | DomEventData::PointerUp(e)
+        | DomEventData::PointerCancel(e)
+        | DomEventData::Click(e) => e.is_finger(),
+        _ => false,
+    }
+}
+
 pub(crate) fn handle_dom_event(
     doc: &mut BaseDocument,
     event: &mut DomEvent,
@@ -231,15 +244,23 @@ pub(crate) fn handle_dom_event(
     // Handle event forwarding for custom widget. By shared reference first: a
     // mutable one counts as a content write, and with one per event no frame
     // of a wheel or a finger could move its picture (polyvox R-PMQ.34).
+    // A widget that says when its picture changes needs no write at all.
     #[cfg(feature = "custom-widget")]
-    let is_widget = node
+    let (is_widget, tells) = node
         .element_data()
-        .is_some_and(|el| el.custom_widget_data().is_some());
+        .and_then(|el| el.custom_widget_data())
+        // polyvox R-POM.11: this one's fingers go on to the page below.
+        .filter(|data| !(is_finger(&event.data) && data.widget.leaves_fingers_to_the_page()))
+        .map_or((false, false), |data| {
+            (true, data.widget.paint_revision().is_some())
+        });
     #[cfg(feature = "custom-widget")]
     if is_widget
-        && let Some(widget_data) = node
-            .element_data_mut()
-            .and_then(|el| el.custom_widget_data_mut())
+        && let Some(widget_data) = match tells {
+            true => node.data.downcast_element_painting(),
+            false => node.element_data_mut(),
+        }
+        .and_then(|el| el.custom_widget_data_mut())
     {
         let set_focus = matches!(
             &event.data,
