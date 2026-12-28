@@ -12,9 +12,15 @@
 //! whole number of pixels puts it. The renderer flattens with the same
 //! tolerance and curve algorithm, so the picture is the one it drew before.
 //!
-//! What cannot be settled here (gradients, scaled images, whose colors the
-//! renderer computes at absolute positions) is written down in
-//! [`Settled::unsettled`]; a scroll paints those again instead of moving them.
+//! A gradient's color and a smoothly scaled picture's come from where a pixel
+//! lies in them. At another height the renderer gets another last bit of that,
+//! so a color may be one digit off, as with a curve's coverage, and no eye sees
+//! it. They move (polyvox R-PIW.15): a page of cards is made of little else, and
+//! was painted whole for every step of a scroll.
+//!
+//! What does not come out the same (a filter, a pattern, a picture in hard
+//! texels at another size, where a pixel on an edge may take either side) is
+//! written down in [`Settled::unsettled`]; a scroll paints those again.
 
 use std::any::Any;
 use std::sync::Arc;
@@ -24,7 +30,7 @@ use anyrender::{
     NormalizedCoord, Paint, PaintRef, PaintScene, RegisterResourceError, RenderContext, ResourceId,
 };
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts, Vec2};
-use peniko::{BlendMode, Color, Fill, FontData, StyleRef};
+use peniko::{BlendMode, Color, Fill, FontData, ImageQuality, StyleRef};
 
 /// The flattening tolerance of vello's strip renderers.
 const FLATTEN_TOLERANCE: f64 = 0.25;
@@ -93,8 +99,8 @@ fn settle_rect(linear: Affine, shape: &impl Shape) -> Option<Rect> {
 
 pub(crate) struct Settled<'s, S> {
     inner: &'s mut S,
-    /// Device rectangles, from the surface's origin, of what the renderer
-    /// colors by absolute position.
+    /// Device rectangles, from the surface's origin, of what may come out
+    /// another way at another place.
     pub(crate) unsettled: Vec<Rect>,
     /// What each open layer lets through, innermost last.
     clips: Vec<Rect>,
@@ -119,14 +125,18 @@ impl<'s, S: PaintScene> Settled<'s, S> {
     }
 
     /// Writes `bounds` down unless `brush` draws the same wherever a whole
-    /// number of pixels puts it: one color, or an image drawn texel for pixel.
+    /// number of pixels puts it, but for the last digit of a color.
     fn note_brush(&mut self, brush: &PaintRef<'_>, placed: Affine, bounds: Rect) {
+        let texel_for_pixel = || {
+            let [a, b, c, d, e, f] = placed.as_coeffs();
+            [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] && e.fract() == 0.0 && f.fract() == 0.0
+        };
         let settled = match brush {
-            Paint::Solid(_) => true,
-            Paint::Image(_) | Paint::Resource(_) => {
-                let [a, b, c, d, e, f] = placed.as_coeffs();
-                [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] && e.fract() == 0.0 && f.fract() == 0.0
+            Paint::Solid(_) | Paint::Gradient(_) => true,
+            Paint::Image(image) => {
+                image.sampler.quality != ImageQuality::Low || texel_for_pixel()
             }
+            Paint::Resource(_) => texel_for_pixel(),
             _ => false,
         };
         let bounds = self.clipped(bounds);

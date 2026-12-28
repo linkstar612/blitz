@@ -5,6 +5,9 @@
 //! The fork's own test runs them on vello_cpu; the embedder's window renderer
 //! runs the same ones on its GPU path.
 
+use std::sync::Arc;
+
+use blitz_dom::node::{ImageData, RasterImageData, SpecialElementData};
 use blitz_dom::{BaseDocument, Document as _, NodeId};
 use blitz_paint::{Placement, ScrollCopy};
 use blitz_traits::scroll_copy::{Refusal, Verdict};
@@ -74,6 +77,18 @@ fn cards(n: usize) -> String {
             )
         })
         .collect()
+}
+
+/// What every `<img>` shows, as no page here loads anything: ramps with hard
+/// bars across them.
+fn picture() -> RasterImageData {
+    let (width, height) = (96, 60);
+    let rgba = (0..width * height).flat_map(|i| {
+        let (x, y) = (i % width, i / width);
+        let bar = if (x + y) % 13 < 3 { 60 } else { 0 };
+        [x * 2 + bar, y * 4, 200 - x, 255].map(|c| c as u8)
+    });
+    RasterImageData::new(width, height, Arc::new(rgba.collect()))
 }
 
 /// Pages where every frame after the first of a scroll is moved.
@@ -169,6 +184,25 @@ pub fn pages() -> Vec<Page> {
                  stroke-width='1.7' stroke-linecap='round' d='M4 12a8 8 0 1 1 5 7.4M9 9l6 6'/></svg>"
                     .repeat(9)
             ),
+        ),
+        // Hardly anything but gradients, as a wall of supporters' cards.
+        page(
+            "cards of metal",
+            ".m { position: relative; margin: 9px 11px; height: 97px; border-radius: 11px; overflow: hidden;
+                  background: conic-gradient(from 20deg, #f6d365, #b8862d, #fff1c1, #fda085, #f6d365) }
+             .m i { position: absolute; left: -40px; top: -90px; width: 290px; height: 290px; transform: rotate(31deg);
+                  background: radial-gradient(circle at 40% 45%, rgba(255,255,255,.7), rgba(120,80,20,.1) 60%) }
+             .m div { position: absolute; left: 6px; right: 6px; top: 6px; bottom: 6px; border-radius: 7px;
+                  background: linear-gradient(160deg, #1b2a4a, #3d6ea8 45%, #0a0814) }",
+            format!("<div id='s'>{}</div>", "<div class='m'><i></i><div>Card</div></div>".repeat(14)),
+        ),
+        // Pictures at another size, upright, turned, and in hard texels, which
+        // are painted again.
+        page(
+            "scaled pictures",
+            "img { display: block; margin: 9px 13px; width: 181px; height: 113px; border-radius: 9px }
+             .t { transform: rotate(-7deg) } .p { width: 61px; height: 39px; image-rendering: pixelated }",
+            format!("<div id='s'>{}</div>", "<img><img class='t'><img class='p'>".repeat(9)),
         ),
         page(
             "fixed backgrounds",
@@ -283,7 +317,7 @@ impl Open {
     pub fn new(html: &str, scale: f32) -> Self {
         let device = |css: u32| (css as f32 * scale).round() as u32;
         let (width, height) = (device(WINDOW.0), device(WINDOW.1));
-        let harness = Harness::from_html_with(
+        let mut harness = Harness::from_html_with(
             html,
             HarnessOptions {
                 width,
@@ -292,6 +326,14 @@ impl Open {
                 ..Default::default()
             },
         );
+        let pictures = harness.base().query_selector_all("img");
+        for id in pictures.ok().unwrap_or_default() {
+            let mut doc = harness.base_mut();
+            if let Some(img) = doc.get_node_mut(id).and_then(|n| n.element_data_mut()) {
+                let shown = ImageData::Raster(picture());
+                img.special_data = SpecialElementData::Image(Box::new(shown));
+            }
+        }
         let scroller = harness
             .base()
             .query_selector("#s")
