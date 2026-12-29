@@ -241,6 +241,14 @@ impl BaseDocument {
             nodes.insert(node_id, (id, builder));
         }
 
+        // polyvox R-PSJ.1: the focused element can stand in a part that is hidden now (a settings page kept warm
+        // behind the open one) and so in no node of this tree. accesskit_consumer panics on a focus that is not
+        // in the tree, and the window with it. The nearest element around it that is there takes its place, or
+        // else the window.
+        let focus = std::iter::successors(self.focus_node_id, |&id| self.nodes.get(id)?.parent)
+            .find_map(|id| nodes.get(&id).map(|(ak, _)| *ak))
+            .unwrap_or(NodeId(u64::MAX));
+
         let mut nodes: Vec<_> = nodes
             .into_iter()
             .map(|(_, (id, node))| (id, node))
@@ -253,7 +261,7 @@ impl BaseDocument {
             tree_id: TreeId::ROOT,
             nodes,
             tree: Some(tree),
-            focus: NodeId(self.focus_node_id.map(|id| id.as_u64()).unwrap_or(u64::MAX)),
+            focus,
         }
     }
 

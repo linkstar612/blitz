@@ -166,6 +166,32 @@ fn aria_names_and_states_reach_the_accessibility_tree() {
     );
 }
 
+// polyvox R-PSJ.1: accesskit_consumer panics when the focus names a node that is not in the tree.
+#[cfg(feature = "accessibility")]
+#[test]
+fn the_focus_is_always_a_node_of_the_accessibility_tree() {
+    use accesskit::NodeId as AkId;
+    let (mut doc, nodes) = make_doc(|m| {
+        let around = m.create_element(qual_name!("div"), vec![]);
+        let page = m.create_element(qual_name!("div"), vec![]);
+        let field = m.create_element(qual_name!("input"), vec![]);
+        m.append_children(page, &[field]);
+        m.append_children(around, &[page]);
+        vec![around, page, field]
+    });
+    let [around, page, field] = [nodes[0], nodes[1], nodes[2]];
+    doc.set_focus_to(field);
+    assert_eq!(doc.build_accessibility_tree().focus, AkId(field.as_u64()));
+
+    doc.mutate()
+        .set_attribute(page, qual_name!("style"), "display: none");
+    doc.resolve_at_frame_time();
+    assert_eq!(doc.focus_node_id, Some(field), "the field keeps the focus");
+    let tree = doc.build_accessibility_tree();
+    assert!(!tree.nodes.iter().any(|(id, _)| *id == AkId(field.as_u64())));
+    assert_eq!(tree.focus, AkId(around.as_u64()));
+}
+
 // (12) scroll anchoring
 
 #[test]
