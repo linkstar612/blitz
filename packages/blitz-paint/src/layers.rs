@@ -3,13 +3,13 @@ use kurbo::{Affine, Shape};
 use peniko::{BlendMode, Fill};
 use std::{cell::Cell, sync::Arc};
 
-const LAYER_LIMIT: u32 = 1024;
-
+/// Pushes the layers a page asks for, every one of them: a layer that is left out
+/// does not save a frame anything, it paints what the layer holds without its clip
+/// and at full opacity, over whatever is beside it. The counters are for debugging.
 #[derive(Default)]
 pub(crate) struct LayerManager {
     layers_used: Cell<u32>,
     layer_depth: Cell<u32>,
-    layers_wanted: Cell<u32>,
 
     #[allow(unused)] // Only used for debugging. Enabled as required.
     layer_depth_used: Cell<u32>,
@@ -58,15 +58,7 @@ impl LayerManager {
         if !condition {
             return false;
         }
-        self.layers_wanted.update(|x| x + 1);
 
-        // Check if clips are above limit
-        let layers_available = self.layers_used.get() <= LAYER_LIMIT;
-        if !layers_available {
-            return false;
-        }
-
-        // Actually push the layer
         if blend_mode == BlendMode::default()
             && opacity == 1.0
             && filter.is_none()
@@ -88,7 +80,8 @@ impl LayerManager {
         // Update accounting
         self.layers_used.update(|x| x + 1);
         self.layer_depth.update(|x| x + 1);
-        self.layer_depth.update(|x| x.max(self.layer_depth.get()));
+        self.layer_depth_used
+            .update(|x| x.max(self.layer_depth.get()));
 
         true
     }
@@ -159,16 +152,35 @@ mod tests {
     }
 
     #[test]
-    fn disabled_or_exhausted_layers_do_not_pop() {
+    fn disabled_layers_do_not_pop() {
         let manager = LayerManager::default();
         let mut scene = Scene::new();
-        for condition in [false, true] {
-            manager.layers_used.set(LAYER_LIMIT + 1);
+        manager.maybe_with_layer(
+            &mut scene,
+            false,
+            Mix::Multiply.into(),
+            1.0,
+            Affine::IDENTITY,
+            &Rect::ZERO,
+            None,
+            None,
+            |_| {},
+        );
+        assert!(scene.commands.is_empty());
+    }
+
+    #[test]
+    fn a_page_gets_every_layer_it_asks_for() {
+        let manager = LayerManager::default();
+        let mut scene = Scene::new();
+        let asked = 10_000;
+        for i in 0..asked {
+            let opacity = if i % 2 == 0 { 1.0 } else { 0.5 };
             manager.maybe_with_layer(
                 &mut scene,
-                condition,
-                Mix::Multiply.into(),
-                1.0,
+                true,
+                BlendMode::default(),
+                opacity,
                 Affine::IDENTITY,
                 &Rect::ZERO,
                 None,
@@ -176,6 +188,15 @@ mod tests {
                 |_| {},
             );
         }
-        assert!(scene.commands.is_empty());
+        assert_eq!(scene.commands.len(), asked * 2);
+        assert!(scene.commands.chunks(4).all(|four| matches!(
+            four,
+            [
+                RenderCommand::PushClipLayer(_),
+                RenderCommand::PopLayer,
+                RenderCommand::PushLayer(_),
+                RenderCommand::PopLayer,
+            ]
+        )));
     }
 }
